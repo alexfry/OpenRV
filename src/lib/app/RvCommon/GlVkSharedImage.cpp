@@ -399,7 +399,10 @@ namespace Rv
 
         if (m_vk->vkAllocateMemory(m_vk->device, &mai, nullptr, &m_vk->memory) != VK_SUCCESS)
         {
-            cerr << "ERROR: GlVkSharedImage: vkAllocateMemory failed" << endl;
+            // Interop retries every retry interval; don't spam one line per retry.
+            static int s_allocFailLog = 0;
+            if (s_allocFailLog++ < 3)
+                cerr << "ERROR: GlVkSharedImage: vkAllocateMemory failed" << endl;
             return false;
         }
         if (m_vk->vkBindImageMemory(m_vk->device, m_vk->image, m_vk->memory, 0) != VK_SUCCESS)

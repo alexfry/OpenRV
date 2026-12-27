@@ -335,6 +335,10 @@ namespace Rv
         m_presentOverlay->installEventFilter(this);
         if (auto* vk = qobject_cast<VulkanPresentWidget*>(present))
         {
+            // On recovery, re-render so a paused image is re-presented
+            // (pending CPU frames are consumed once).
+            connect(vk, &VulkanPresentWidget::presentRecovered, this, [this]() { update(); });
+            connect(vk, &VulkanPresentWidget::presentNeedsRefresh, this, [this]() { update(); });
             vk->setHdrPresent(wantHdrDisplay());
             cout << "INFO: Wayland Vulkan present attached (QRhi/Vulkan; GL FBO → texture). "
                     "HDR request="

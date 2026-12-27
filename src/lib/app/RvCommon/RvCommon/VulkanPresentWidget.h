@@ -73,6 +73,12 @@ namespace Rv
         // QWidget wrapper can show a message that does not depend on the
         // (possibly broken) Vulkan window.
         void presentFailureChanged(bool active, const QString& message);
+        // Emitted when an active failure episode clears, so callers can
+        // re-present the current image (pending CPU frames are consumed once).
+        void presentRecovered();
+        // Emitted on retry ticks while a texture/pipeline failure is active:
+        // the caller should re-render so a fresh pending frame is supplied.
+        void presentNeedsRefresh();
 
     protected:
         void exposeEvent(QExposeEvent*) override;
@@ -81,7 +87,7 @@ namespace Rv
 
     private:
         void initRhi();
-        void releaseRhi();
+        void releaseRhi(bool preserveFailure = false);
         void ensureTexture(const QSize& pixelSize, bool asFloat);
         bool ensurePipeline();
         void renderFrame();
@@ -138,7 +144,10 @@ namespace Rv
         // Set when interop creation/blit fails; cleared by the retry timer so
         // interop is retried at most once per retry interval, not per frame.
         bool m_interopFailed = false;
+        bool m_deviceLost = false; // set in-frame; RHI rebuild happens in retry tick
         bool m_failureActive = false;
+        std::chrono::steady_clock::time_point m_lastTextureAttempt{};
+        std::chrono::steady_clock::time_point m_lastPipelineAttempt{};
         QTimer* m_retryTimer = nullptr;
         bool m_gpuInterop = false;
         bool m_sharedDirty = false; // GL wrote shared image this frame
@@ -152,9 +161,6 @@ namespace Rv
     public:
         explicit VulkanPresentWidget(QWidget* parent = nullptr);
         ~VulkanPresentWidget() override;
-
-    protected:
-        void resizeEvent(QResizeEvent* e) override;
 
     private slots:
         void onPresentFailureChanged(bool active, const QString& message);
@@ -174,10 +180,15 @@ namespace Rv
         bool blitFromGlFramebuffer(unsigned int srcFbo, int width, int height);
         void presentGpuInteropFrame();
 
+    Q_SIGNALS:
+        void presentRecovered();
+        void presentNeedsRefresh();
+
     private:
         VulkanPresentWindow* m_window = nullptr;
         QWidget* m_container = nullptr;
         QLabel* m_failureLabel = nullptr;
+        bool m_failureShown = false;
     };
 
 } // namespace Rv

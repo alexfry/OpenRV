@@ -17,7 +17,6 @@
 #include <QColorSpace>
 #include <QExposeEvent>
 #include <QLabel>
-#include <QResizeEvent>
 #include <QTimer>
 #include <QGuiApplication>
 #include <QMatrix4x4>
@@ -241,6 +240,8 @@ namespace Rv
                 cerr << "ERROR: QVulkanInstance::create failed" << endl;
                 delete m_inst;
                 m_inst = nullptr;
+                // A failed instance is not evidence of low memory: general wording.
+                reportPresentFailure(false, "Vulkan instance creation");
                 return;
             }
             setVulkanInstance(m_inst);
@@ -262,6 +263,9 @@ namespace Rv
         if (!m_rhi)
         {
             cerr << "ERROR: QRhi::create(Vulkan) failed" << endl;
+            // No evidence this is memory pressure (missing driver, etc.):
+            // use the general wording, but still retry via the timer.
+            reportPresentFailure(false, "Vulkan RHI creation");
             return;
         }
         cout << "INFO: VulkanPresentWindow RHI backend=" << m_rhi->backendName()
@@ -277,7 +281,7 @@ namespace Rv
         m_sc.reset(m_rhi->newSwapChain());
         if (!m_sc)
         {
-            releaseRhi();
+            releaseRhi(true);
             reportPresentFailure(true, "swapchain creation");
             return;
         }
@@ -286,7 +290,7 @@ namespace Rv
         m_rp.reset(m_sc->newCompatibleRenderPassDescriptor());
         if (!m_rp)
         {
-            releaseRhi();
+            releaseRhi(true);
             reportPresentFailure(true, "render-pass descriptor creation");
             return;
         }
@@ -296,7 +300,7 @@ namespace Rv
                                           QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
         if (!m_sampler || !m_sampler->create())
         {
-            releaseRhi();
+            releaseRhi(true);
             reportPresentFailure(true, "sampler creation");
             return;
         }
@@ -305,7 +309,7 @@ namespace Rv
         m_vbuf.reset(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof(kQuad)));
         if (!m_vbuf || !m_vbuf->create())
         {
-            releaseRhi();
+            releaseRhi(true);
             reportPresentFailure(true, "vertex buffer creation");
             return;
         }
@@ -315,7 +319,7 @@ namespace Rv
         m_ubuf.reset(m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 80));
         if (!m_ubuf || !m_ubuf->create())
         {
-            releaseRhi();
+            releaseRhi(true);
             reportPresentFailure(true, "uniform buffer creation");
             return;
         }
@@ -384,7 +388,7 @@ namespace Rv
         }
     }
 
-    void VulkanPresentWindow::releaseRhi()
+    void VulkanPresentWindow::releaseRhi(bool preserveFailure)
     {
         m_pipeline.reset();
         m_srb.reset();
@@ -413,9 +417,14 @@ namespace Rv
         m_vbufUploaded = false;
         m_swapchainValid = false;
         m_gpuInterop = false;
-        clearPresentFailure();
-        if (m_retryTimer)
-            m_retryTimer->stop();
+        m_deviceLost = false;
+        m_interopFailed = false;
+        if (!preserveFailure)
+        {
+            clearPresentFailure();
+            if (m_retryTimer)
+                m_retryTimer->stop();
+        }
     }
 
     bool VulkanPresentWindow::usingGpuInterop() const { return m_gpuInterop && m_shared && m_shared->valid(); }
@@ -462,6 +471,9 @@ namespace Rv
             }
             m_interopFailed = true;
             m_gpuInterop = false;
+            // CPU fallback is working, so no banner — but start the retry
+            // timer so onRetryTick() re-arms interop when memory frees up.
+            startRetryTimer();
             return false;
         }
         // Sample source is m_shared->sampleTexture() (separate VkImage, GPU-copied).
@@ -493,6 +505,7 @@ namespace Rv
             }
             m_gpuInterop = false;
             m_interopFailed = true;
+            startRetryTimer();
             if (m_shared)
                 m_shared->destroy();
             return false;
@@ -515,24 +528,25 @@ namespace Rv
 
     void VulkanPresentWindow::reportPresentFailure(bool likelyOom, const char* what)
     {
-        if (!m_hdr)
-        {
-            cerr << "ERROR: Vulkan present: " << what << " failed (HDR off)" << endl;
-            return;
-        }
         // Once per episode, not per frame. Allocation-type failures under HDR
         // are plausibly VRAM pressure; frame-op / device-lost are not blamed
-        // on memory.
+        // on memory. Non-HDR failures retry too (no HDR banner wording).
         if (m_failureActive)
             return;
         m_failureActive = true;
-        const QString msg = likelyOom
-            ? QStringLiteral("Not enough GPU memory for HDR display (%1). HDR present paused; retrying...")
-                  .arg(QString::fromUtf8(what))
-            : QStringLiteral("HDR display unavailable (%1). HDR present paused; retrying...")
-                  .arg(QString::fromUtf8(what));
+        QString msg;
+        if (!m_hdr)
+            msg = QStringLiteral("Vulkan present unavailable (%1). Present paused; retrying...")
+                      .arg(QString::fromUtf8(what));
+        else if (likelyOom)
+            msg = QStringLiteral("Not enough GPU memory for HDR display (%1). HDR present paused; retrying...")
+                      .arg(QString::fromUtf8(what));
+        else
+            msg = QStringLiteral("HDR display unavailable (%1). HDR present paused; retrying...")
+                      .arg(QString::fromUtf8(what));
         cerr << "ERROR: " << msg.toStdString() << endl;
-        emit presentFailureChanged(true, msg);
+        if (m_hdr)
+            emit presentFailureChanged(true, msg);
         startRetryTimer();
     }
 
@@ -542,7 +556,9 @@ namespace Rv
             return;
         m_failureActive = false;
         cout << "INFO: Vulkan HDR present recovered" << endl;
-        emit presentFailureChanged(false, QString());
+        if (m_hdr)
+            emit presentFailureChanged(false, QString());
+        emit presentRecovered();
     }
 
     void VulkanPresentWindow::startRetryTimer()
@@ -553,24 +569,64 @@ namespace Rv
 
     void VulkanPresentWindow::onRetryTick()
     {
-        // At most one recovery attempt per interval. Also re-arm interop so a
+        // At most one recovery attempt per interval. Re-arm interop so a
         // transient allocation failure can recover once memory frees up.
+        // CPU fallback is a working state: interop-only retries show no banner.
         m_interopFailed = false;
-        if (!m_rhi)
+        if (m_deviceLost)
         {
+            // The QRhi/device is dead: release it here (never mid-frame) and
+            // build a fresh one. releaseRhi() clears the failure and stops
+            // the timer, so re-assert the failure first, then rebuild.
+            m_deviceLost = false;
+            releaseRhi(true); // preserve the episode (and its single message)
+            if (!isExposed())
+                show(); // initRhi() refuses an unexposed window
             initRhi();
             if (m_rhi && ensureSwapChainNow())
             {
                 clearPresentFailure();
                 m_retryTimer->stop();
+                requestUpdate();
             }
             return;
         }
-        if (!m_swapchainValid && ensureSwapChainNow())
+        if (!m_rhi)
         {
-            clearPresentFailure();
-            m_retryTimer->stop();
+            if (!isExposed())
+                show(); // initRhi() refuses an unexposed window
+            initRhi();
+            if (m_rhi && ensureSwapChainNow())
+            {
+                clearPresentFailure();
+                m_retryTimer->stop();
+                requestUpdate();
+            }
+            return;
         }
+        if (!m_swapchainValid)
+        {
+            if (ensureSwapChainNow())
+            {
+                clearPresentFailure();
+                m_retryTimer->stop();
+                requestUpdate();
+            }
+            return;
+        }
+        if (m_failureActive)
+        {
+            // Texture/pipeline failure with a valid swapchain: keep retrying
+            // via a forced frame attempt; clearPresentFailure() happens only
+            // once a frame is actually drawn and presented (see renderFrame).
+            // Pending CPU frames are consumed once, so also ask the caller
+            // (GLView) to re-render and supply a fresh frame.
+            requestUpdate();
+            emit presentNeedsRefresh();
+            return;
+        }
+        // Interop-only retry tick: nothing else to fix.
+        m_retryTimer->stop();
     }
 
     bool VulkanPresentWindow::ensureSwapChain(bool force)
@@ -641,6 +697,12 @@ namespace Rv
             return;
         if (m_tex && m_texSize == pixelSize && m_texIsFloat == asFloat)
             return;
+        // Rate-limit retries after a failed create (retry timer / next frames
+        // re-enter here; don't hammer the allocator every frame).
+        if (!m_tex && m_lastTextureAttempt.time_since_epoch().count() != 0
+            && std::chrono::steady_clock::now() - m_lastTextureAttempt < std::chrono::milliseconds(2000))
+            return;
+        m_lastTextureAttempt = std::chrono::steady_clock::now();
         m_tex.reset();
         // p3extended: GL FBO is RGBA16F; CPU path reads GL_HALF_FLOAT and uploads here.
         // Half matches the render target and is ~½ the PCIe cost of float32.
@@ -675,7 +737,11 @@ namespace Rv
         QRhiTexture* sampleTex = usingGpuInterop() ? m_shared->sampleTexture() : m_tex.get();
         if (!m_rhi || m_pipelineBuilt || !sampleTex || !m_sampler || !m_rp || !m_ubuf)
             return m_pipelineBuilt;
-
+        // Rate-limit retries after a failed build (see ensureTexture).
+        if (m_lastPipelineAttempt.time_since_epoch().count() != 0
+            && std::chrono::steady_clock::now() - m_lastPipelineAttempt < std::chrono::milliseconds(2000))
+            return false;
+        m_lastPipelineAttempt = std::chrono::steady_clock::now();
         m_srb.reset(m_rhi->newShaderResourceBindings());
         if (!m_srb)
         {
@@ -757,6 +823,7 @@ namespace Rv
         if (r == QRhi::FrameOpDeviceLost)
         {
             m_swapchainValid = false;
+            m_deviceLost = true; // RHI rebuild deferred to the retry tick
             reportPresentFailure(false, "device lost");
             return;
         }
@@ -893,7 +960,14 @@ namespace Rv
                 cbFail->beginPass(m_sc->currentFrameRenderTarget(), Qt::black, {1.0f, 0}, u);
                 cbFail->endPass();
             }
-            if (m_rhi->endFrame(m_sc.get()) != QRhi::FrameOpSuccess)
+            const QRhi::FrameOpResult endResult = m_rhi->endFrame(m_sc.get());
+            if (endResult == QRhi::FrameOpDeviceLost)
+            {
+                m_swapchainValid = false;
+                m_deviceLost = true;
+                reportPresentFailure(false, "device lost");
+            }
+            else if (endResult != QRhi::FrameOpSuccess)
             {
                 m_swapchainValid = false;
                 reportPresentFailure(false, "frame end");
@@ -925,11 +999,13 @@ namespace Rv
             cb->setVertexInput(0, 1, &vbufBinding);
             cb->draw(4);
         }
+        const bool drew = m_pipeline && m_srb && sampleTex && m_vbuf && haveTex;
         cb->endPass();
         const QRhi::FrameOpResult endResult = m_rhi->endFrame(m_sc.get());
         if (endResult == QRhi::FrameOpDeviceLost)
         {
             m_swapchainValid = false;
+            m_deviceLost = true; // RHI rebuild deferred to the retry tick
             reportPresentFailure(false, "device lost");
         }
         else if (endResult != QRhi::FrameOpSuccess && endResult != QRhi::FrameOpSwapChainOutOfDate)
@@ -941,6 +1017,16 @@ namespace Rv
         {
             m_swapchainValid = false;
             startRetryTimer();
+        }
+        else if (endResult == QRhi::FrameOpSuccess && drew)
+        {
+            // Only a frame that was really drawn and presented clears an
+            // episode (texture/pipeline failures keep m_swapchainValid true).
+            if (m_failureActive)
+            {
+                clearPresentFailure();
+                m_retryTimer->stop();
+            }
         }
     }
 
@@ -1106,39 +1192,53 @@ namespace Rv
         m_container->setFocusPolicy(Qt::NoFocus);
         // createWindowContainer can reset window flags; re-assert input passthrough.
         m_window->setFlags(m_window->flags() | Qt::WindowTransparentForInput);
-        auto* lay = new QVBoxLayout(this);
-        lay->setContentsMargins(0, 0, 0, 0);
-        lay->setSpacing(0);
-        lay->addWidget(m_container);
-
-        // Visible failure banner as a plain QWidget child — independent of
-        // the Vulkan subsurface, so it shows even when HDR present fails.
+        // Visible failure banner as the first row of the layout, reserving
+        // its own strip outside the container's area. A native subsurface
+        // can draw over sibling widgets, so an overlay child could be hidden;
+        // shrinking the container by 28 px keeps it exposed for retries.
         m_failureLabel = new QLabel(this);
         m_failureLabel->setAlignment(Qt::AlignCenter);
         m_failureLabel->setWordWrap(true);
         m_failureLabel->setStyleSheet(
             "background: rgba(120, 20, 20, 220); color: white; font-weight: bold; padding: 4px;");
+        m_failureLabel->setFixedHeight(0);
         m_failureLabel->setVisible(false);
-        m_failureLabel->raise();
+        auto* lay = new QVBoxLayout(this);
+        lay->setContentsMargins(0, 0, 0, 0);
+        lay->setSpacing(0);
+        lay->addWidget(m_failureLabel);
+        lay->addWidget(m_container);
         connect(m_window, &VulkanPresentWindow::presentFailureChanged, this,
                 &VulkanPresentWidget::onPresentFailureChanged);
-    }
-
-    void VulkanPresentWidget::resizeEvent(QResizeEvent* e)
-    {
-        if (m_failureLabel)
-            m_failureLabel->setGeometry(0, 0, width(), 28);
-        QWidget::resizeEvent(e);
+        connect(m_window, &VulkanPresentWindow::presentRecovered, this,
+                &VulkanPresentWidget::presentRecovered);
+        connect(m_window, &VulkanPresentWindow::presentNeedsRefresh, this,
+                &VulkanPresentWidget::presentNeedsRefresh);
     }
 
     void VulkanPresentWidget::onPresentFailureChanged(bool active, const QString& message)
     {
         if (!m_failureLabel)
             return;
-        m_failureLabel->setText(message);
-        m_failureLabel->setVisible(active);
         if (active)
-            m_failureLabel->raise();
+        {
+            m_failureLabel->setText(message);
+            m_failureLabel->setFixedHeight(28);
+            m_failureLabel->setVisible(true);
+            m_failureShown = true;
+        }
+        else
+        {
+            m_failureLabel->setFixedHeight(0);
+            m_failureLabel->setVisible(false);
+            if (m_failureShown)
+            {
+                m_failureShown = false;
+                // Ask for a fresh frame: pending CPU frames are consumed once.
+                if (m_window)
+                    m_window->requestUpdate();
+            }
+        }
     }
 
     VulkanPresentWidget::~VulkanPresentWidget()
