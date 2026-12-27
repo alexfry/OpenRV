@@ -16,6 +16,9 @@
 
 #include <QColorSpace>
 #include <QExposeEvent>
+#include <QLabel>
+#include <QResizeEvent>
+#include <QTimer>
 #include <QGuiApplication>
 #include <QMatrix4x4>
 #include <QPainter>
@@ -96,6 +99,9 @@ namespace Rv
     VulkanPresentWindow::VulkanPresentWindow()
         : QWindow()
     {
+        m_retryTimer = new QTimer(this);
+        m_retryTimer->setInterval(3000);
+        connect(m_retryTimer, &QTimer::timeout, this, &VulkanPresentWindow::onRetryTick);
         setSurfaceType(QSurface::VulkanSurface);
         // Present-only surface: all clicks/drags must reach GLView underneath
         // (pan, E+drag grade, playhead, etc.). Native windows ignore
@@ -264,27 +270,55 @@ namespace Rv
              << " yUpNDC=" << m_rhi->isYUpInNDC() << " yUpFB=" << m_rhi->isYUpInFramebuffer()
              << " extMem=" << (params.deviceExtensions.isEmpty() ? "no" : "yes") << endl;
 
+        // No depth-stencil buffer: the pipeline disables depth test/write and
+        // draws a single quad. Attaching one made createOrResize() report
+        // success while its (unused) depth buffer failed under VRAM pressure,
+        // then beginFrame/endFrame crashed in the driver.
         m_sc.reset(m_rhi->newSwapChain());
-        m_ds.reset(m_rhi->newRenderBuffer(QRhiRenderBuffer::DepthStencil, QSize(), 1,
-                                          QRhiRenderBuffer::UsedWithSwapChainOnly));
+        if (!m_sc)
+        {
+            releaseRhi();
+            reportPresentFailure(true, "swapchain creation");
+            return;
+        }
         m_sc->setWindow(this);
-        m_sc->setDepthStencil(m_ds.get());
         selectSwapChainFormat();
         m_rp.reset(m_sc->newCompatibleRenderPassDescriptor());
+        if (!m_rp)
+        {
+            releaseRhi();
+            reportPresentFailure(true, "render-pass descriptor creation");
+            return;
+        }
         m_sc->setRenderPassDescriptor(m_rp.get());
 
         m_sampler.reset(m_rhi->newSampler(QRhiSampler::Linear, QRhiSampler::Linear, QRhiSampler::None,
                                           QRhiSampler::ClampToEdge, QRhiSampler::ClampToEdge));
-        m_sampler->create();
+        if (!m_sampler || !m_sampler->create())
+        {
+            releaseRhi();
+            reportPresentFailure(true, "sampler creation");
+            return;
+        }
 
         // Static quad vertex buffer
         m_vbuf.reset(m_rhi->newBuffer(QRhiBuffer::Immutable, QRhiBuffer::VertexBuffer, sizeof(kQuad)));
-        m_vbuf->create();
+        if (!m_vbuf || !m_vbuf->create())
+        {
+            releaseRhi();
+            reportPresentFailure(true, "vertex buffer creation");
+            return;
+        }
 
         // Uniform buffer for clipSpaceCorrMatrix
         // std140: mat4 (64) + vec4 params (16) = 80. params.x = PQ SDR-white scale.
         m_ubuf.reset(m_rhi->newBuffer(QRhiBuffer::Dynamic, QRhiBuffer::UniformBuffer, 80));
-        m_ubuf->create();
+        if (!m_ubuf || !m_ubuf->create())
+        {
+            releaseRhi();
+            reportPresentFailure(true, "uniform buffer creation");
+            return;
+        }
     }
 
     void VulkanPresentWindow::selectSwapChainFormat()
@@ -359,7 +393,6 @@ namespace Rv
         m_ubuf.reset();
         m_vbuf.reset();
         m_rp.reset();
-        m_ds.reset();
         m_sc.reset();
         if (m_shared)
             m_shared->destroy();
@@ -378,6 +411,11 @@ namespace Rv
         m_texSize = QSize();
         m_running = false;
         m_vbufUploaded = false;
+        m_swapchainValid = false;
+        m_gpuInterop = false;
+        clearPresentFailure();
+        if (m_retryTimer)
+            m_retryTimer->stop();
     }
 
     bool VulkanPresentWindow::usingGpuInterop() const { return m_gpuInterop && m_shared && m_shared->valid(); }
@@ -391,9 +429,9 @@ namespace Rv
             return false;
         if (!glctx || !pixelSize.isValid())
             return false;
-        // Sticky disable after a failed create/blit — avoid hammering every frame.
-        static bool s_interopFailed = false;
-        if (s_interopFailed)
+        // Disable after a failed create/blit until the retry timer clears the
+        // flag — avoids hammering every frame while still allowing recovery.
+        if (m_interopFailed)
         {
             m_gpuInterop = false;
             return false;
@@ -422,7 +460,7 @@ namespace Rv
                 onceFail = true;
                 cout << "INFO: GL↔Vulkan shared image create failed; CPU readback present" << endl;
             }
-            s_interopFailed = true;
+            m_interopFailed = true;
             m_gpuInterop = false;
             return false;
         }
@@ -444,7 +482,8 @@ namespace Rv
             return false;
         if (!m_shared->blitFromFramebuffer(GLuint(srcFbo), width, height))
         {
-            // Shared blit produced no pixels — permanently fall back to CPU path.
+            // Shared blit produced no pixels — fall back to CPU path this frame;
+            // retry interop only after the retry timer clears m_interopFailed.
             static bool once = false;
             if (!once)
             {
@@ -453,6 +492,7 @@ namespace Rv
                      << endl;
             }
             m_gpuInterop = false;
+            m_interopFailed = true;
             if (m_shared)
                 m_shared->destroy();
             return false;
@@ -473,8 +513,82 @@ namespace Rv
         m_sharedDirty = false;
     }
 
-    bool VulkanPresentWindow::ensureSwapChain()
+    void VulkanPresentWindow::reportPresentFailure(bool likelyOom, const char* what)
     {
+        if (!m_hdr)
+        {
+            cerr << "ERROR: Vulkan present: " << what << " failed (HDR off)" << endl;
+            return;
+        }
+        // Once per episode, not per frame. Allocation-type failures under HDR
+        // are plausibly VRAM pressure; frame-op / device-lost are not blamed
+        // on memory.
+        if (m_failureActive)
+            return;
+        m_failureActive = true;
+        const QString msg = likelyOom
+            ? QStringLiteral("Not enough GPU memory for HDR display (%1). HDR present paused; retrying...")
+                  .arg(QString::fromUtf8(what))
+            : QStringLiteral("HDR display unavailable (%1). HDR present paused; retrying...")
+                  .arg(QString::fromUtf8(what));
+        cerr << "ERROR: " << msg.toStdString() << endl;
+        emit presentFailureChanged(true, msg);
+        startRetryTimer();
+    }
+
+    void VulkanPresentWindow::clearPresentFailure()
+    {
+        if (!m_failureActive)
+            return;
+        m_failureActive = false;
+        cout << "INFO: Vulkan HDR present recovered" << endl;
+        emit presentFailureChanged(false, QString());
+    }
+
+    void VulkanPresentWindow::startRetryTimer()
+    {
+        if (m_retryTimer && !m_retryTimer->isActive())
+            m_retryTimer->start();
+    }
+
+    void VulkanPresentWindow::onRetryTick()
+    {
+        // At most one recovery attempt per interval. Also re-arm interop so a
+        // transient allocation failure can recover once memory frees up.
+        m_interopFailed = false;
+        if (!m_rhi)
+        {
+            initRhi();
+            if (m_rhi && ensureSwapChainNow())
+            {
+                clearPresentFailure();
+                m_retryTimer->stop();
+            }
+            return;
+        }
+        if (!m_swapchainValid && ensureSwapChainNow())
+        {
+            clearPresentFailure();
+            m_retryTimer->stop();
+        }
+    }
+
+    bool VulkanPresentWindow::ensureSwapChain(bool force)
+    {
+        using namespace std::chrono;
+        if (!force)
+        {
+            const auto now = steady_clock::now();
+            if (m_lastSwapchainAttempt.time_since_epoch().count() != 0
+                && now - m_lastSwapchainAttempt < seconds(3))
+                return m_swapchainValid;
+        }
+        return ensureSwapChainNow();
+    }
+
+    bool VulkanPresentWindow::ensureSwapChainNow()
+    {
+        m_lastSwapchainAttempt = std::chrono::steady_clock::now();
         if (!m_rhi || !m_sc)
             return false;
         if (size().isEmpty())
@@ -487,8 +601,11 @@ namespace Rv
         if (!m_sc->createOrResize())
         {
             cerr << "ERROR: swapchain createOrResize failed" << endl;
+            m_swapchainValid = false;
+            reportPresentFailure(true, "swapchain creation");
             return false;
         }
+        m_swapchainValid = true;
 
         // Always refresh SDR white from the swapchain when HDR is on — this is
         // Compositor/Qt idea of "SDR 1.0" in nits (fallback default is 203).
@@ -534,6 +651,7 @@ namespace Rv
             cerr << "ERROR: present texture create failed (float16=" << asFloat << ")" << endl;
             m_tex.reset();
             m_texIsFloat = false;
+            reportPresentFailure(true, "texture creation");
             return;
         }
         m_texSize = pixelSize;
@@ -552,13 +670,18 @@ namespace Rv
         }
     }
 
-    void VulkanPresentWindow::ensurePipeline()
+    bool VulkanPresentWindow::ensurePipeline()
     {
         QRhiTexture* sampleTex = usingGpuInterop() ? m_shared->sampleTexture() : m_tex.get();
         if (!m_rhi || m_pipelineBuilt || !sampleTex || !m_sampler || !m_rp || !m_ubuf)
-            return;
+            return m_pipelineBuilt;
 
         m_srb.reset(m_rhi->newShaderResourceBindings());
+        if (!m_srb)
+        {
+            reportPresentFailure(true, "shader resource binding creation");
+            return false;
+        }
         m_srb->setBindings({
             QRhiShaderResourceBinding::uniformBuffer(
                 0, QRhiShaderResourceBinding::VertexStage | QRhiShaderResourceBinding::FragmentStage, m_ubuf.get()),
@@ -566,7 +689,11 @@ namespace Rv
                                                       m_sampler.get()),
         });
         if (!m_srb->create())
-            return;
+        {
+            m_srb.reset();
+            reportPresentFailure(true, "shader resource binding creation");
+            return false;
+        }
 
         m_pipeline.reset(m_rhi->newGraphicsPipeline());
         m_pipeline->setTopology(QRhiGraphicsPipeline::TriangleStrip);
@@ -593,39 +720,52 @@ namespace Rv
         if (!m_pipeline->create())
         {
             m_pipeline.reset();
-            return;
+            reportPresentFailure(true, "pipeline creation");
+            return false;
         }
         m_pipelineBuilt = true;
+        return true;
     }
 
     void VulkanPresentWindow::renderFrame()
     {
-        if (!m_rhi || !isExposed() || size().isEmpty())
+        if (!m_rhi || !isExposed() || size().isEmpty() || !m_sc)
             return;
-        if (!m_sc || !m_sc->currentPixelSize().isValid())
+        if (!m_swapchainValid)
         {
-            if (!ensureSwapChain())
+            // Never beginFrame() on an unbuilt swapchain. Recovery is driven
+            // by the retry timer (and by expose/resize), not by every frame.
+            return;
+        }
+        // Recreate when the window pixel size changes (HiDPI / resize).
+        const QSize want = QSize(qRound(width() * devicePixelRatio()), qRound(height() * devicePixelRatio()));
+        if (m_sc->currentPixelSize() != want)
+        {
+            if (!ensureSwapChain(true))
                 return;
         }
-        else
-        {
-            // Recreate when the window pixel size changes (HiDPI / resize).
-            const QSize want = QSize(qRound(width() * devicePixelRatio()), qRound(height() * devicePixelRatio()));
-            if (m_sc->currentPixelSize() != want)
-            {
-                if (!ensureSwapChain())
-                    return;
-            }
-        }
+        if (!m_swapchainValid)
+            return;
 
         QRhi::FrameOpResult r = m_rhi->beginFrame(m_sc.get());
         if (r == QRhi::FrameOpSwapChainOutOfDate)
         {
-            ensureSwapChain();
+            m_swapchainValid = false;
+            ensureSwapChain(true);
+            return;
+        }
+        if (r == QRhi::FrameOpDeviceLost)
+        {
+            m_swapchainValid = false;
+            reportPresentFailure(false, "device lost");
             return;
         }
         if (r != QRhi::FrameOpSuccess)
+        {
+            m_swapchainValid = false;
+            reportPresentFailure(false, "frame begin");
             return;
+        }
 
         QRhiCommandBuffer* cb = m_sc->currentFrameCommandBuffer();
         QRhiResourceUpdateBatch* u = m_rhi->nextResourceUpdateBatch();
@@ -744,7 +884,22 @@ namespace Rv
             u->updateDynamicBuffer(m_ubuf.get(), 0, 80, ubo);
         }
 
-        ensurePipeline();
+        if (!ensurePipeline())
+        {
+            // Pipeline not built: end the frame cleanly without drawing.
+            QRhiCommandBuffer* cbFail = m_sc->currentFrameCommandBuffer();
+            if (cbFail)
+            {
+                cbFail->beginPass(m_sc->currentFrameRenderTarget(), Qt::black, {1.0f, 0}, u);
+                cbFail->endPass();
+            }
+            if (m_rhi->endFrame(m_sc.get()) != QRhi::FrameOpSuccess)
+            {
+                m_swapchainValid = false;
+                reportPresentFailure(false, "frame end");
+            }
+            return;
+        }
 
         float vpX = 0.f, vpY = 0.f, vpW = float(outputSize.width()), vpH = float(outputSize.height());
         if (haveTex && texSize.isValid() && outputSize.isValid() && texSize.width() > 0 && texSize.height() > 0)
@@ -771,7 +926,22 @@ namespace Rv
             cb->draw(4);
         }
         cb->endPass();
-        m_rhi->endFrame(m_sc.get());
+        const QRhi::FrameOpResult endResult = m_rhi->endFrame(m_sc.get());
+        if (endResult == QRhi::FrameOpDeviceLost)
+        {
+            m_swapchainValid = false;
+            reportPresentFailure(false, "device lost");
+        }
+        else if (endResult != QRhi::FrameOpSuccess && endResult != QRhi::FrameOpSwapChainOutOfDate)
+        {
+            m_swapchainValid = false;
+            reportPresentFailure(false, "frame end");
+        }
+        else if (endResult == QRhi::FrameOpSwapChainOutOfDate)
+        {
+            m_swapchainValid = false;
+            startRetryTimer();
+        }
     }
 
     float VulkanPresentWindow::resolveSdrWhiteNits() const
@@ -883,10 +1053,10 @@ namespace Rv
         {
             if (!m_rhi)
                 initRhi();
-            if (m_rhi)
+            if (m_rhi && ensureSwapChain(true))
             {
-                ensureSwapChain();
                 m_running = true;
+                clearPresentFailure();
                 renderFrame();
             }
         }
@@ -895,7 +1065,7 @@ namespace Rv
     void VulkanPresentWindow::resizeEvent(QResizeEvent*)
     {
         if (isExposed() && m_rhi)
-            ensureSwapChain();
+            ensureSwapChain(false);
     }
 
     bool VulkanPresentWindow::event(QEvent* e)
@@ -940,6 +1110,35 @@ namespace Rv
         lay->setContentsMargins(0, 0, 0, 0);
         lay->setSpacing(0);
         lay->addWidget(m_container);
+
+        // Visible failure banner as a plain QWidget child — independent of
+        // the Vulkan subsurface, so it shows even when HDR present fails.
+        m_failureLabel = new QLabel(this);
+        m_failureLabel->setAlignment(Qt::AlignCenter);
+        m_failureLabel->setWordWrap(true);
+        m_failureLabel->setStyleSheet(
+            "background: rgba(120, 20, 20, 220); color: white; font-weight: bold; padding: 4px;");
+        m_failureLabel->setVisible(false);
+        m_failureLabel->raise();
+        connect(m_window, &VulkanPresentWindow::presentFailureChanged, this,
+                &VulkanPresentWidget::onPresentFailureChanged);
+    }
+
+    void VulkanPresentWidget::resizeEvent(QResizeEvent* e)
+    {
+        if (m_failureLabel)
+            m_failureLabel->setGeometry(0, 0, width(), 28);
+        QWidget::resizeEvent(e);
+    }
+
+    void VulkanPresentWidget::onPresentFailureChanged(bool active, const QString& message)
+    {
+        if (!m_failureLabel)
+            return;
+        m_failureLabel->setText(message);
+        m_failureLabel->setVisible(active);
+        if (active)
+            m_failureLabel->raise();
     }
 
     VulkanPresentWidget::~VulkanPresentWidget()

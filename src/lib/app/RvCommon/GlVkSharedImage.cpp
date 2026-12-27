@@ -409,12 +409,18 @@ namespace Rv
         }
 
         m_layout = int(VK_IMAGE_LAYOUT_UNDEFINED);
-        transitionImage(int(VK_IMAGE_LAYOUT_UNDEFINED), int(VK_IMAGE_LAYOUT_GENERAL), 0,
-                        VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
-                            | VK_ACCESS_TRANSFER_READ_BIT,
-                        VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
-                        VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT);
-        m_layout = int(VK_IMAGE_LAYOUT_GENERAL);
+        // A failed initial transition leaves the image in UNDEFINED layout;
+        // callers must fall back (create() destroys this object on false)
+        // rather than sampling an untransitioned image.
+        if (!transitionImage(int(VK_IMAGE_LAYOUT_UNDEFINED), int(VK_IMAGE_LAYOUT_GENERAL), 0,
+                             VK_ACCESS_TRANSFER_WRITE_BIT | VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT
+                                 | VK_ACCESS_TRANSFER_READ_BIT,
+                             VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
+                             VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
+        {
+            cerr << "ERROR: GlVkSharedImage: initial layout transition to GENERAL failed" << endl;
+            return false;
+        }
         return true;
     }
 

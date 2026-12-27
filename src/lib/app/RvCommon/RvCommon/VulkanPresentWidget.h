@@ -12,11 +12,14 @@
 #include <QImage>
 #include <QWindow>
 #include <QSize>
+#include <QString>
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
 class QOpenGLContext;
+class QLabel;
 
 class QRhi;
 class QRhiTexture;
@@ -25,8 +28,8 @@ class QRhiBuffer;
 class QRhiShaderResourceBindings;
 class QRhiGraphicsPipeline;
 class QRhiSwapChain;
-class QRhiRenderBuffer;
 class QRhiRenderPassDescriptor;
+class QTimer;
 class QVulkanInstance;
 
 namespace Rv
@@ -65,6 +68,12 @@ namespace Rv
         bool blitFromGlFramebuffer(unsigned int srcFbo, int width, int height);
         void presentGpuInteropFrame();
 
+    Q_SIGNALS:
+        // Emitted once per failure episode (and once on recovery) so the
+        // QWidget wrapper can show a message that does not depend on the
+        // (possibly broken) Vulkan window.
+        void presentFailureChanged(bool active, const QString& message);
+
     protected:
         void exposeEvent(QExposeEvent*) override;
         void resizeEvent(QResizeEvent*) override;
@@ -74,9 +83,16 @@ namespace Rv
         void initRhi();
         void releaseRhi();
         void ensureTexture(const QSize& pixelSize, bool asFloat);
-        void ensurePipeline();
+        bool ensurePipeline();
         void renderFrame();
-        bool ensureSwapChain();
+        // Throttled public entry: only attempts when forced (initial expose /
+        // real resize of a valid chain) or the retry interval has elapsed.
+        bool ensureSwapChain(bool force = false);
+        bool ensureSwapChainNow();
+        void reportPresentFailure(bool likelyOom, const char* what);
+        void clearPresentFailure();
+        void startRetryTimer();
+        void onRetryTick();
         void selectSwapChainFormat();
         static PresentMode presentModeFromEnv();
         // Compositor SDR white in nits (swapchain / env / 203).
@@ -104,7 +120,6 @@ namespace Rv
         QVulkanInstance* m_inst = nullptr;
         QRhi* m_rhi = nullptr;
         std::unique_ptr<QRhiSwapChain> m_sc;
-        std::unique_ptr<QRhiRenderBuffer> m_ds;
         std::unique_ptr<QRhiRenderPassDescriptor> m_rp;
         std::unique_ptr<QRhiTexture> m_tex;
         std::unique_ptr<QRhiSampler> m_sampler;
@@ -115,6 +130,16 @@ namespace Rv
         QSize m_texSize;
         bool m_pipelineBuilt = false;
         bool m_vbufUploaded = false;
+        // True only after a successful createOrResize(); renderFrame must
+        // never call beginFrame() otherwise (currentPixelSize() can look
+        // valid after a failed createOrResize()).
+        bool m_swapchainValid = false;
+        std::chrono::steady_clock::time_point m_lastSwapchainAttempt{};
+        // Set when interop creation/blit fails; cleared by the retry timer so
+        // interop is retried at most once per retry interval, not per frame.
+        bool m_interopFailed = false;
+        bool m_failureActive = false;
+        QTimer* m_retryTimer = nullptr;
         bool m_gpuInterop = false;
         bool m_sharedDirty = false; // GL wrote shared image this frame
         std::unique_ptr<class GlVkSharedImage> m_shared;
@@ -128,6 +153,13 @@ namespace Rv
         explicit VulkanPresentWidget(QWidget* parent = nullptr);
         ~VulkanPresentWidget() override;
 
+    protected:
+        void resizeEvent(QResizeEvent* e) override;
+
+    private slots:
+        void onPresentFailureChanged(bool active, const QString& message);
+
+    public:
         void setFrame(QImage img);
         void setFrameHalf(int width, int height, std::vector<uint16_t> rgba16);
         void setHdrPresent(bool enabled);
@@ -145,6 +177,7 @@ namespace Rv
     private:
         VulkanPresentWindow* m_window = nullptr;
         QWidget* m_container = nullptr;
+        QLabel* m_failureLabel = nullptr;
     };
 
 } // namespace Rv
