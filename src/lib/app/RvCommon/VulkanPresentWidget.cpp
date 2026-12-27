@@ -716,6 +716,7 @@ namespace Rv
             reportPresentFailure(true, "texture creation");
             return;
         }
+        m_lastTextureAttempt = {}; // rate-limit failures only
         m_texSize = pixelSize;
         m_texIsFloat = asFloat;
         m_srb.reset();
@@ -790,6 +791,9 @@ namespace Rv
             return false;
         }
         m_pipelineBuilt = true;
+        // The limit is for failures only. Interop rebuilds the pipeline every
+        // frame, so throttling after a success would present black frames.
+        m_lastPipelineAttempt = {};
         return true;
     }
 
