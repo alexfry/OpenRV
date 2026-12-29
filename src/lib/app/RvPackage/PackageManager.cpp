@@ -2019,6 +2019,9 @@ namespace Rv
         {
             m_globalSettingsP->sync();
             delete m_globalSettingsP;
+            // A window closed later (e.g. the console) may still save settings;
+            // globalSettings() must then create a new object, not use this one.
+            m_globalSettingsP = nullptr;
         }
     }
 
