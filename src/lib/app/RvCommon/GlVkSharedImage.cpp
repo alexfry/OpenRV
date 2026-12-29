@@ -131,6 +131,34 @@ namespace Rv
             return UINT32_MAX;
         }
 
+        // GL errors are sticky: one left by earlier rendering would otherwise be
+        // blamed on the next interop call and needlessly disable GPU sharing.
+        void drainGlErrors(const char* before, int w, int h)
+        {
+            // Bounded: glGetError never clears if the context is lost.
+            for (int i = 0; i < 16; ++i)
+            {
+                const GLenum err = glGetError();
+                if (err == GL_NO_ERROR)
+                    return;
+                static int s_log = 0;
+                if (s_log++ < 5)
+                    cerr << "WARNING: GlVkSharedImage: ignoring earlier GL error 0x" << hex << err << dec
+                         << " found before " << before << " " << w << "x" << h << endl;
+            }
+        }
+
+        // Callers fall back to CPU readback, so a failure here is a warning.
+        bool glStepOk(const char* step, int w, int h)
+        {
+            const GLenum err = glGetError();
+            if (err == GL_NO_ERROR)
+                return true;
+            cerr << "WARNING: GlVkSharedImage: " << step << " GL error 0x" << hex << err << dec << " " << w << "x"
+                 << h << "; using CPU readback" << endl;
+            return false;
+        }
+
         VkImageMemoryBarrier makeBarrier(VkImage image, VkImageLayout oldL, VkImageLayout newL, VkAccessFlags srcA,
                                          VkAccessFlags dstA)
         {
@@ -243,7 +271,7 @@ namespace Rv
         pci.queueFamilyIndex = m_vk->queueFamily;
         if (m_vk->vkCreateCommandPool(m_vk->device, &pci, nullptr, &m_vk->cmdPool) != VK_SUCCESS)
         {
-            cerr << "ERROR: GlVkSharedImage: vkCreateCommandPool failed" << endl;
+            cerr << "WARNING: GlVkSharedImage: vkCreateCommandPool failed" << endl;
             m_vk->cmdPool = VK_NULL_HANDLE;
             return false;
         }
@@ -297,7 +325,7 @@ namespace Rv
         const auto* nh = static_cast<const QRhiVulkanNativeHandles*>(rhi->nativeHandles());
         if (!nh || !nh->dev || !nh->physDev || !nh->inst)
         {
-            cerr << "ERROR: GlVkSharedImage: no QRhi Vulkan native handles" << endl;
+            cerr << "WARNING: GlVkSharedImage: no QRhi Vulkan native handles" << endl;
             return false;
         }
         m_vk->device = nh->dev;
@@ -308,7 +336,7 @@ namespace Rv
         m_vk->vkGetDeviceProcAddr = instProc<PFN_vkGetDeviceProcAddr>(nh->inst, "vkGetDeviceProcAddr");
         if (!m_vk->vkGetDeviceProcAddr)
         {
-            cerr << "ERROR: GlVkSharedImage: vkGetDeviceProcAddr missing" << endl;
+            cerr << "WARNING: GlVkSharedImage: vkGetDeviceProcAddr missing" << endl;
             return false;
         }
 
@@ -338,12 +366,12 @@ namespace Rv
             || !m_vk->vkGetImageMemoryRequirements || !m_vk->vkAllocateMemory || !m_vk->vkFreeMemory
             || !m_vk->vkBindImageMemory || !m_vk->queue || !m_vk->vkCmdCopyImage)
         {
-            cerr << "ERROR: GlVkSharedImage: core Vulkan entry points / queue missing" << endl;
+            cerr << "WARNING: GlVkSharedImage: core Vulkan entry points / queue missing" << endl;
             return false;
         }
         if (!m_vk->vkGetMemoryFdKHR)
         {
-            cerr << "ERROR: GlVkSharedImage: vkGetMemoryFdKHR missing (enable VK_KHR_external_memory_fd)" << endl;
+            cerr << "WARNING: GlVkSharedImage: vkGetMemoryFdKHR missing (enable VK_KHR_external_memory_fd)" << endl;
             return false;
         }
 
@@ -370,7 +398,7 @@ namespace Rv
 
         if (m_vk->vkCreateImage(m_vk->device, &ici, nullptr, &m_vk->image) != VK_SUCCESS)
         {
-            cerr << "ERROR: GlVkSharedImage: vkCreateImage failed" << endl;
+            cerr << "WARNING: GlVkSharedImage: vkCreateImage failed" << endl;
             return false;
         }
 
@@ -388,7 +416,7 @@ namespace Rv
         const uint32_t memType = findMemoryType(m_vk.get(), req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
         if (memType == UINT32_MAX)
         {
-            cerr << "ERROR: GlVkSharedImage: no DEVICE_LOCAL memory type" << endl;
+            cerr << "WARNING: GlVkSharedImage: no DEVICE_LOCAL memory type" << endl;
             return false;
         }
 
@@ -402,12 +430,12 @@ namespace Rv
             // Interop retries every retry interval; don't spam one line per retry.
             static int s_allocFailLog = 0;
             if (s_allocFailLog++ < 3)
-                cerr << "ERROR: GlVkSharedImage: vkAllocateMemory failed" << endl;
+                cerr << "WARNING: GlVkSharedImage: vkAllocateMemory failed" << endl;
             return false;
         }
         if (m_vk->vkBindImageMemory(m_vk->device, m_vk->image, m_vk->memory, 0) != VK_SUCCESS)
         {
-            cerr << "ERROR: GlVkSharedImage: vkBindImageMemory failed" << endl;
+            cerr << "WARNING: GlVkSharedImage: vkBindImageMemory failed" << endl;
             return false;
         }
 
@@ -421,7 +449,7 @@ namespace Rv
                              VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT,
                              VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT))
         {
-            cerr << "ERROR: GlVkSharedImage: initial layout transition to GENERAL failed" << endl;
+            cerr << "WARNING: GlVkSharedImage: initial layout transition to GENERAL failed" << endl;
             return false;
         }
         return true;
@@ -440,11 +468,12 @@ namespace Rv
 
         if (!createMem || !importFd || !texStorageMem || !createTex)
         {
-            cerr << "ERROR: GlVkSharedImage: GL_EXT_memory_object*_fd entry points missing" << endl;
+            cerr << "WARNING: GlVkSharedImage: GL_EXT_memory_object*_fd entry points missing" << endl;
             ::close(fd);
             return false;
         }
 
+        drainGlErrors("import", w, h);
         createMem(1, &m_glMem);
 
         // Vulkan allocates with VkMemoryDedicatedAllocateInfo — GL must mark the
@@ -458,7 +487,19 @@ namespace Rv
         }
 
         // fd is consumed on success
+        if (!glStepOk("create memory object", w, h))
+        {
+            ::close(fd);
+            destroyGL();
+            return false;
+        }
         importFd(m_glMem, GLuint64(memSize), GL_HANDLE_TYPE_OPAQUE_FD_EXT, fd);
+        if (!glStepOk("import memory", w, h))
+        {
+            ::close(fd); // GL takes ownership only on success
+            destroyGL();
+            return false;
+        }
 
         createTex(GL_TEXTURE_2D, 1, &m_glTex);
         // Must match Vulkan OPTIMAL tiling *before* TextureStorageMem.
@@ -468,6 +509,11 @@ namespace Rv
 
         const GLenum internal = float16 ? GL_RGBA16F : GL_RGBA8;
         texStorageMem(m_glTex, 1, internal, w, h, m_glMem, 0);
+        if (!glStepOk("texture storage", w, h))
+        {
+            destroyGL();
+            return false;
+        }
 
         if (createFbo && fboTex)
         {
@@ -482,7 +528,7 @@ namespace Rv
                 const GLenum st = check(m_glFbo, GL_FRAMEBUFFER);
                 if (st != GL_FRAMEBUFFER_COMPLETE)
                 {
-                    cerr << "ERROR: GlVkSharedImage: shared FBO incomplete 0x" << hex << st << dec << endl;
+                    cerr << "WARNING: GlVkSharedImage: shared FBO incomplete 0x" << hex << st << dec << endl;
                     destroyGL();
                     return false;
                 }
@@ -490,15 +536,13 @@ namespace Rv
         }
         else
         {
-            cerr << "ERROR: GlVkSharedImage: cannot create DSA FBO for blit dest" << endl;
+            cerr << "WARNING: GlVkSharedImage: cannot create DSA FBO for blit dest" << endl;
             destroyGL();
             return false;
         }
 
-        const GLenum err = glGetError();
-        if (err != GL_NO_ERROR)
+        if (!glStepOk("framebuffer setup", w, h))
         {
-            cerr << "ERROR: GlVkSharedImage: GL import error 0x" << hex << err << dec << endl;
             destroyGL();
             return false;
         }
@@ -525,7 +569,7 @@ namespace Rv
 
         if (m_vk->vkCreateImage(m_vk->device, &ici, nullptr, &m_vk->sampleImage) != VK_SUCCESS)
         {
-            cerr << "ERROR: GlVkSharedImage: sample vkCreateImage failed" << endl;
+            cerr << "WARNING: GlVkSharedImage: sample vkCreateImage failed" << endl;
             return false;
         }
 
@@ -551,7 +595,7 @@ namespace Rv
         native.layout = int(VK_IMAGE_LAYOUT_UNDEFINED);
         if (!m_sampleTex->createFrom(native))
         {
-            cerr << "ERROR: GlVkSharedImage: sample QRhiTexture::createFrom failed" << endl;
+            cerr << "WARNING: GlVkSharedImage: sample QRhiTexture::createFrom failed" << endl;
             m_sampleTex.reset();
             return false;
         }
@@ -588,7 +632,7 @@ namespace Rv
         getFd.handleType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
         if (m_vk->vkGetMemoryFdKHR(m_vk->device, &getFd, &fd) != VK_SUCCESS || fd < 0)
         {
-            cerr << "ERROR: GlVkSharedImage: vkGetMemoryFdKHR failed" << endl;
+            cerr << "WARNING: GlVkSharedImage: vkGetMemoryFdKHR failed" << endl;
             destroy();
             return false;
         }
@@ -616,6 +660,8 @@ namespace Rv
         auto blit = glProc<PFN_glBlitNamedFramebuffer>(ctx, "glBlitNamedFramebuffer");
         auto memBarrier = glProc<PFN_glMemoryBarrier>(ctx, "glMemoryBarrier");
 
+        drainGlErrors("blit", width, height);
+
         if (!blit)
         {
             GLint prevRead = 0, prevDraw = 0;
@@ -640,7 +686,7 @@ namespace Rv
         {
             static int s_errLog = 0;
             if (s_errLog++ < 5)
-                cerr << "ERROR: GlVkSharedImage: blit GL error 0x" << hex << err << dec << " srcFbo=" << srcFbo
+                cerr << "WARNING: GlVkSharedImage: blit GL error 0x" << hex << err << dec << " srcFbo=" << srcFbo
                      << " dstFbo=" << m_glFbo << " " << width << "x" << height << endl;
             return false;
         }
