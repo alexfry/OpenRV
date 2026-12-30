@@ -6,6 +6,7 @@
 //
 //******************************************************************************
 #include <IPCore/DisplayIPNode.h>
+#include <IPCore/DisplayHDRMode.h>
 #include <IPCore/Exception.h>
 #include <IPCore/ShaderCommon.h>
 #include <ImfRgbaYca.h>
@@ -36,14 +37,16 @@ namespace IPCore
         // a Wayland surface color space of Bt2100Pq (see GLView/main), Hyprland
         // can show absolute nits. The PQ shader expects linear input as nits/100
         // (1.0 = 100 nits); values >1 map above that (e.g. 10.0 → 1000 nits).
-        bool wantHdrDisplay()
+        // Now backed by IPCore's shared display state rather than reading
+        // RV_HDR directly, so the preference and the env var agree. The env var
+        // still seeds it — see DisplayHDRMode.cpp.
+        bool wantHdrDisplay() { return displayHDREnabled(); }
+
+        // Which encoding the HDR display path emits. See DisplayHDRMode.h;
+        // RV_HDR_ENCODING seeds it, the preference overrides it.
+        bool wantP3ExtendedEncoding()
         {
-            const char* e = getenv("RV_HDR");
-            if (!e || !*e)
-                return false;
-            if (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off") || !strcmp(e, "no"))
-                return false;
-            return true;
+            return displayHDRMode() == DisplayHDRMode::P3Extended;
         }
     } // namespace
 
@@ -293,7 +296,9 @@ namespace IPCore
         // keep the path in SDR while the present surface is HDR10.
         if (wantHdrDisplay())
         {
-            overrideColorspace = TwkFB::ColorSpace::SMPTE2084();
+            const bool p3ext = wantP3ExtendedEncoding();
+            overrideColorspace =
+                p3ext ? TwkFB::ColorSpace::sRGB() : TwkFB::ColorSpace::SMPTE2084();
             linear2sRGB = false;
             linear2Rec709 = false;
             displayGamma = 1.0f;
@@ -303,11 +308,18 @@ namespace IPCore
             if (!once)
             {
                 once = true;
-                cerr << "INFO: RV_HDR=1 — image display SMPTE-2084 PQ "
-                        "(linear nits/100: 1.0→100 nits, 4.0→400, 10.0→1000). "
-                        "Present path should use HDR10 swapchain. "
-                        "UI HUD drawn into the same FBO is not image-referred."
-                     << endl;
+                if (p3ext)
+                    cerr << "INFO: RV_HDR=1 — image display Display P3 Extended "
+                            "(piecewise sRGB TF, values may exceed 1.0; 1.0 = SDR white). "
+                            "Present path should use an extended-linear surface. "
+                            "UI HUD drawn into the same FBO is not image-referred."
+                         << endl;
+                else
+                    cerr << "INFO: RV_HDR=1 — image display SMPTE-2084 PQ "
+                            "(linear nits/100: 1.0→100 nits, 4.0→400, 10.0→1000). "
+                            "Present path should use HDR10 swapchain. "
+                            "UI HUD drawn into the same FBO is not image-referred."
+                         << endl;
             }
         }
 

@@ -8,6 +8,7 @@
 #ifndef __rv_qt__GLView__h__
 #define __rv_qt__GLView__h__
 #include <TwkGLF/GL.h>
+#include <RvCommon/PresentSurface.h>
 #include <QOpenGLWidget>
 #include <QOpenGLFunctions>
 #include <QSurfaceFormat>
@@ -90,11 +91,15 @@ namespace Rv
         // Attach a present surface created before this GLView (Vulkan seed).
         // Does not take ownership if parented elsewhere.
         void setExternalPresentWidget(QWidget* present);
+        // Detach before destroying the overlay: paintGL() casts it every frame.
+        void clearExternalPresentWidget();
 
         // FBO the video device should render into (float present FBO or widget).
         GLuint presentFramebufferObject() const;
         // p3extended (and similar) need float render + transfer for EDR >1.
         bool needsFloatPresentTransfer() const;
+        // The present overlay as a backend-neutral surface, or null.
+        PresentSurface* presentSurface() const;
 
     public slots:
         void eventProcessingTimeout();

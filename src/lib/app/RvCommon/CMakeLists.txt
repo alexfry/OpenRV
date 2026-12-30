@@ -48,8 +48,6 @@ SET(_sources
     RvApplication.cpp
     DiagnosticsView.cpp
     GLView.cpp
-    VulkanPresentWidget.cpp
-    GlVkSharedImage.cpp
     DisplayLuminance.cpp
     TwkQTAction.cpp
     MediaDirModel.cpp
@@ -67,8 +65,29 @@ SET(_sources
 
 # IF(RV_TARGET_DARWIN) LIST(APPEND _sources CGDesktopVideoDevice.cpp CGDesktopVideoDeviceArm.cpp DisplayLink.cpp) ENDIF()
 
+# The Vulkan/QRhi present surface is Linux-only. VulkanPresentWidget.cpp and
+# GlVkSharedImage.cpp include <vulkan/vulkan.h> unconditionally, and the GL↔Vk
+# interop is built on POSIX fd external memory (vkGetMemoryFdKHR /
+# VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT / glImportMemoryFdEXT), which has
+# no macOS or Windows equivalent — the macOS path is IOSurface, a separate
+# backend. See _hdr_test/HDR-SURFACE-DESIGN.md.
+#
+# VulkanPresentWidget.h itself is Vulkan-free (QRhi types are forward-declared
+# only), so it compiles everywhere. Off Linux we build a stub implementation
+# instead: RvDocument only constructs the widget when the Qt platform plugin is
+# wayland, so nothing ever instantiates it, and GLView's qobject_cast yields
+# nullptr. That keeps GLView.cpp and RvDocument.cpp free of platform #ifdefs.
+IF(RV_TARGET_LINUX)
+  LIST(APPEND _sources VulkanPresentWidget.cpp GlVkSharedImage.cpp)
+ELSE()
+  # The header is listed too so AUTOMOC still generates the Q_OBJECT glue that
+  # qobject_cast<VulkanPresentWidget*> needs; the basename no longer matches a
+  # compiled source, so AUTOMOC would otherwise skip it.
+  LIST(APPEND _sources VulkanPresentWidgetStub.cpp RvCommon/VulkanPresentWidget.h)
+ENDIF()
+
 IF(RV_TARGET_DARWIN)
-  LIST(APPEND _sources DisplayLink.cpp)
+  LIST(APPEND _sources DisplayLink.cpp MetalPresentWidget.mm IOSurfaceSharedImage.mm)
 ENDIF()
 
 IF(RV_TARGET_DARWIN)
@@ -149,7 +168,13 @@ FILE(
   RvCommon/*.h
 )
 IF(NOT RV_TARGET_DARWIN)
-  LIST(REMOVE_ITEM _files_to_moc "RvCommon/DisplayLink.h" "RvCommon/CGDesktopVideoDevice.h")
+  # MetalPresentWidget.h declares Q_OBJECT classes whose implementation is
+  # macOS-only, so moc'ing it elsewhere would emit metaobject code referencing
+  # symbols that are never compiled. IOSurfaceSharedImage.h has no Q_OBJECT but
+  # is likewise macOS-only.
+  LIST(REMOVE_ITEM _files_to_moc "RvCommon/DisplayLink.h" "RvCommon/CGDesktopVideoDevice.h"
+       "RvCommon/MetalPresentWidget.h" "RvCommon/IOSurfaceSharedImage.h"
+  )
 ENDIF()
 
 FOREACH(
@@ -378,6 +403,20 @@ IF(RV_VFX_PLATFORM STRGREATER_EQUAL CY2024)
           TARGET_INCLUDE_DIRECTORIES(${_target} PRIVATE ${_ver} ${_ver}/QtGui)
         ENDFOREACH()
       ENDIF()
+      # macOS framework layout puts the versioned private root directly under
+      # the framework Headers dir instead: QtGui.framework/Headers/6.x.x/QtGui.
+      # (The glob above cannot find it — "${_inc}/QtGui" is the module umbrella
+      # *header file* there, not a directory.)
+      FILE(
+        GLOB _qt_gui_fw_ver_dirs
+        LIST_DIRECTORIES true
+        "${_inc}/6.*"
+      )
+      FOREACH(_ver ${_qt_gui_fw_ver_dirs})
+        IF(IS_DIRECTORY "${_ver}/QtGui")
+          TARGET_INCLUDE_DIRECTORIES(${_target} PRIVATE ${_ver} ${_ver}/QtGui)
+        ENDIF()
+      ENDFOREACH()
     ENDFOREACH()
   ENDIF()
   # System Qt layout: /usr/include/qt6/QtGui/6.11.1/QtGui/rhi/qrhi.h
@@ -451,7 +490,9 @@ IF(RV_TARGET_DARWIN)
   TARGET_LINK_LIBRARIES(
     ${_target}
     PUBLIC TwkGLFCoreGraphics
-    PRIVATE "-framework CoreVideo"
+    # IOSurface: zero-copy GL<->Metal sharing for the EDR present path
+    # (IOSurfaceSharedImage.mm). Metal and OpenGL are already pulled in via Qt.
+    PRIVATE "-framework CoreVideo" "-framework IOSurface"
   )
 ENDIF()
 

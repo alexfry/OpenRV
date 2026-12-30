@@ -16,6 +16,7 @@
 #include <RvCommon/QTGLVideoDevice.h>
 #include <RvCommon/VulkanPresentWidget.h>
 #include <RvCommon/DisplayLuminance.h>
+#include <IPCore/DisplayHDRMode.h>
 #include <TwkGLF/GLFence.h>
 #include <RvCommon/InitGL.h>
 #include <RvCommon/RvDocument.h>
@@ -59,14 +60,16 @@ namespace Rv
         // Goal 2: on-screen HDR / extended-range. Activated by RV_HDR=1 (or
         // true/yes/on). Prefer native Wayland so Qt can use
         // wp_color_management_v1; XWayland still clamps most clients as SDR.
-        bool wantHdrDisplay()
+        // Backed by IPCore's shared display state so the pipeline encoding, the
+        // GL surface tag and the present surface cannot disagree. RV_HDR still
+        // seeds it — see IPCore/DisplayHDRMode.h.
+        bool wantHdrDisplay() { return IPCore::displayHDREnabled(); }
+
+        // Same source of truth as DisplayIPNode's encoding choice, so the
+        // buffer contents and the surface tag cannot drift apart.
+        bool wantP3ExtendedEncoding()
         {
-            const char* e = getenv("RV_HDR");
-            if (!e || !*e)
-                return false;
-            if (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off") || !strcmp(e, "no"))
-                return false;
-            return true;
+            return IPCore::displayHDRMode() == IPCore::DisplayHDRMode::P3Extended;
         }
 
         bool envFlagOn(const char* name)
@@ -334,13 +337,16 @@ namespace Rv
         }
         // Backup: if the native present surface still gets events, forward them.
         m_presentOverlay->installEventFilter(this);
-        if (auto* vk = qobject_cast<VulkanPresentWidget*>(present))
+        if (auto* ps = dynamic_cast<PresentSurface*>(present))
         {
-            // On recovery, re-render so a paused image is re-presented
-            // (pending CPU frames are consumed once).
-            connect(vk, &VulkanPresentWidget::presentRecovered, this, [this]() { update(); });
-            connect(vk, &VulkanPresentWidget::presentNeedsRefresh, this, [this]() { update(); });
-            vk->setHdrPresent(wantHdrDisplay());
+            ps->setHdrPresent(wantHdrDisplay());
+            if (auto* vk = qobject_cast<VulkanPresentWidget*>(present))
+            {
+                // On recovery, re-render so a paused image is re-presented
+                // (pending CPU frames are consumed once).
+                connect(vk, &VulkanPresentWidget::presentRecovered, this, [this]() { update(); });
+                connect(vk, &VulkanPresentWidget::presentNeedsRefresh, this, [this]() { update(); });
+            }
             if (wantHdrDisplay())
             {
                 m_displayLuminance = std::make_unique<DisplayLuminance>();
@@ -354,8 +360,7 @@ namespace Rv
                                 m_doc->session()->userGenericEvent("display-luminance-changed", "");
                         });
             }
-            cout << "INFO: Wayland Vulkan present attached (QRhi/Vulkan; GL FBO → texture). "
-                    "HDR request="
+            cout << "INFO: external present surface attached (GL FBO → texture). HDR request="
                  << (wantHdrDisplay() ? "yes" : "no") << endl;
         }
         syncPresentOverlayGeometry();
@@ -427,7 +432,11 @@ namespace Rv
             const bool vulkanPresent = preferVulkanPresent() && wantExternalPresent();
             if (tagGl || !vulkanPresent)
             {
-                fmt.setColorSpace(QColorSpace(QColorSpace::Bt2100Pq));
+                // Must match what DisplayIPNode encodes into the buffer, or the
+                // present shader decodes with the wrong transfer.
+                fmt.setColorSpace(wantP3ExtendedEncoding()
+                                      ? QColorSpace(QColorSpace::DisplayP3)
+                                      : QColorSpace(QColorSpace::Bt2100Pq));
             }
         }
 
@@ -636,10 +645,32 @@ namespace Rv
             m_presentOverlay->show();
     }
 
+    void GLView::clearExternalPresentWidget()
+    {
+        // Must be called before the overlay is destroyed. paintGL() and the
+        // present path dynamic_cast m_presentOverlay every frame, so a stale
+        // pointer here is a use-after-free rather than a missed repaint.
+        if (!m_presentOverlay)
+            return;
+        m_presentOverlay->removeEventFilter(this);
+        m_presentOverlay = nullptr;
+        // The float FBO is only wanted while a present surface needs it;
+        // ensureFloatPresentFbo() releases it on the next paint, with a current
+        // GL context.
+    }
+
+    PresentSurface* GLView::presentSurface() const
+    {
+        // PresentSurface is not a QObject, so this is dynamic_cast rather than
+        // qobject_cast. Returns null when there is no overlay, or when the
+        // overlay is some other widget.
+        return dynamic_cast<PresentSurface*>(m_presentOverlay);
+    }
+
     bool GLView::needsFloatPresentTransfer() const
     {
-        return VulkanPresentWidget::presentModeNeedsFloatTransfer()
-               && qobject_cast<VulkanPresentWidget*>(m_presentOverlay) != nullptr;
+        PresentSurface* ps = presentSurface();
+        return ps && ps->needsFloatTransfer();
     }
 
     GLuint GLView::presentFramebufferObject() const
@@ -717,9 +748,13 @@ namespace Rv
         if (!m_presentOverlay->isVisible())
             m_presentOverlay->show();
 
-        auto* vk = qobject_cast<VulkanPresentWidget*>(m_presentOverlay);
+        // Backend-neutral: Vulkan on Linux, Metal on macOS. Null if the overlay
+        // is not a present surface at all.
+        auto* vk = presentSurface();
 
-        // Prefer GPU interop: blit FBO → shared GL/Vk image (no readback).
+        // Prefer GPU interop: blit FBO → shared image (no readback). Backends
+        // without interop return false from ensureGpuInterop and fall through
+        // to the CPU transfer below.
         if (vk && QOpenGLContext::currentContext())
         {
             const bool wantFloat = needsFloatPresentTransfer();
@@ -788,9 +823,12 @@ namespace Rv
             }
             else
             {
-                QTimer::singleShot(0, vk, [vk, w, h, data = std::move(pixels)]() mutable {
-                    vk->setFrameHalf(w, h, std::move(data));
-                });
+                // Context object must be a QObject; PresentSurface is not one,
+                // so use the overlay widget for lifetime tracking.
+                QTimer::singleShot(0, m_presentOverlay,
+                                   [vk, w, h, data = std::move(pixels)]() mutable {
+                                       vk->setFrameHalf(w, h, std::move(data));
+                                   });
                 s_inPresent = false;
                 return;
             }
@@ -806,7 +844,9 @@ namespace Rv
 
         if (vk)
         {
-            QTimer::singleShot(0, vk, [vk, img = std::move(img)]() mutable { vk->setFrame(std::move(img)); });
+            QTimer::singleShot(0, m_presentOverlay, [vk, img = std::move(img)]() mutable {
+                vk->setFrame(std::move(img));
+            });
         }
         else if (auto* overlay = dynamic_cast<PresentOverlay*>(m_presentOverlay))
         {

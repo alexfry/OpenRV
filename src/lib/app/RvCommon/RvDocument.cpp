@@ -24,7 +24,13 @@
 #include <GL/glew.h>
 #endif
 #include <RvCommon/GLView.h> // WINDOWS: include AFTER other stuff
+#include <RvCommon/PresentSurface.h>
+#include <IPCore/DisplayHDRMode.h>
+#ifdef PLATFORM_DARWIN
+#include <RvCommon/MetalPresentWidget.h>
+#else
 #include <RvCommon/VulkanPresentWidget.h>
+#endif
 #include <QGuiApplication>
 #include <QCoreApplication>
 #include <RvCommon/DiagnosticsView.h>
@@ -223,33 +229,7 @@ namespace Rv
         m_stackedLayout->setStackingMode(QStackedLayout::StackAll);
         m_stackedLayout->addWidget(m_glView);
 
-        // Wayland: embed a Vulkan subsurface over the GL view via
-        // createWindowContainer. Separate QWindow (own graphics API) but the
-        // same top-level client — Hyprland tiles one RV window, not two.
-        {
-            const bool onWayland =
-                QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
-            const char* forceVk = getenv("RV_VULKAN_PRESENT");
-            const bool wantVk =
-                forceVk ? (strcmp(forceVk, "0") && strcmp(forceVk, "false") && strcmp(forceVk, "off"))
-                        : onWayland;
-            const char* forceCpu = getenv("RV_WAYLAND_CPU_PRESENT");
-            const bool cpuOnly = forceCpu && strcmp(forceCpu, "0") && strcmp(forceCpu, "false")
-                                 && strcmp(forceCpu, "off");
-            if (wantVk && !cpuOnly)
-            {
-                m_vulkanPresent = new VulkanPresentWidget(m_centralWidget);
-                const char* hdr = getenv("RV_HDR");
-                const bool hdrOn = hdr && *hdr && strcmp(hdr, "0") && strcmp(hdr, "false")
-                                   && strcmp(hdr, "off") && strcmp(hdr, "no");
-                m_vulkanPresent->setHdrPresent(hdrOn);
-                // Stack on top of GLView (StackAll: later widgets paint above).
-                m_stackedLayout->addWidget(m_vulkanPresent);
-                m_glView->setExternalPresentWidget(m_vulkanPresent);
-                cout << "INFO: Embedded Vulkan present (createWindowContainer subsurface). HDR="
-                     << (hdrOn ? "on" : "off") << endl;
-            }
-        }
+        createPresentSurface();
 
         setCentralWidget(m_viewContainerWidget);
 
@@ -806,6 +786,102 @@ namespace Rv
         }
     }
 
+    bool RvDocument::wantHdrPresent()
+    {
+        // Shared state, not getenv: RV_HDR seeds it, but the Display Output
+        // Format preference sets it too, and this is what decides whether the
+        // present surface gets created at all.
+        return IPCore::displayHDREnabled();
+    }
+
+    void RvDocument::createPresentSurface()
+    {
+        // Embed a platform present surface over the GL view via
+        // createWindowContainer: a separate QWindow with its own graphics API
+        // and its own colour-managed swapchain, but the same top-level client
+        // (Hyprland tiles one RV window, not two).
+        //
+        //   Wayland  Vulkan/QRhi     — see VulkanPresentWidget
+        //   macOS    Metal/QRhi EDR  — see MetalPresentWidget
+        //
+        // Called from the constructor and again from rebuildGLView(), because a
+        // rebuilt GLView knows nothing about the previous overlay.
+        if (m_presentSurfaceWidget)
+            return;
+
+        const bool hdrOn = wantHdrPresent();
+
+        const char* forceCpu = getenv("RV_WAYLAND_CPU_PRESENT");
+        const bool cpuOnly = forceCpu && strcmp(forceCpu, "0") && strcmp(forceCpu, "false")
+                             && strcmp(forceCpu, "off");
+
+        const char* backend = nullptr;
+
+#ifdef PLATFORM_DARWIN
+        // Opt-in for now: the EDR path is new, and without RV_HDR there is
+        // nothing to gain over the plain GL path.
+        const char* forceMetal = getenv("RV_METAL_PRESENT");
+        const bool wantMetal = forceMetal ? (strcmp(forceMetal, "0") && strcmp(forceMetal, "false")
+                                             && strcmp(forceMetal, "off"))
+                                          : hdrOn;
+        if (wantMetal && !cpuOnly)
+        {
+            m_presentSurfaceWidget = new MetalPresentWidget(m_centralWidget);
+            backend = "Metal/EDR";
+        }
+#else
+        const bool onWayland =
+            QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+        const char* forceVk = getenv("RV_VULKAN_PRESENT");
+        const bool wantVk =
+            forceVk ? (strcmp(forceVk, "0") && strcmp(forceVk, "false") && strcmp(forceVk, "off"))
+                    : onWayland;
+        if (wantVk && !cpuOnly)
+        {
+            m_presentSurfaceWidget = new VulkanPresentWidget(m_centralWidget);
+            backend = "Vulkan";
+        }
+#endif
+
+        if (!m_presentSurfaceWidget)
+            return;
+
+        if (auto* ps = dynamic_cast<PresentSurface*>(m_presentSurfaceWidget))
+            ps->setHdrPresent(hdrOn);
+        // Stack on top of GLView (StackAll: later widgets paint above).
+        m_stackedLayout->addWidget(m_presentSurfaceWidget);
+        m_glView->setExternalPresentWidget(m_presentSurfaceWidget);
+        cout << "INFO: Embedded " << backend
+             << " present (createWindowContainer subsurface). HDR=" << (hdrOn ? "on" : "off")
+             << endl;
+    }
+
+    void RvDocument::destroyPresentSurface()
+    {
+        if (!m_presentSurfaceWidget)
+            return;
+        // Detach from GLView first — it dynamic_casts m_presentOverlay on every
+        // paint, so leaving it dangling crashes on the next frame.
+        if (m_glView)
+            m_glView->clearExternalPresentWidget();
+        m_stackedLayout->removeWidget(m_presentSurfaceWidget);
+        m_presentSurfaceWidget->deleteLater();
+        m_presentSurfaceWidget = nullptr;
+    }
+
+    void RvDocument::reattachPresentSurface()
+    {
+        // A rebuilt GLView starts with no overlay. Re-point it at the existing
+        // surface and restore the stacking order, since the new GLView was
+        // added to the layout after the overlay.
+        if (!m_presentSurfaceWidget || !m_glView)
+            return;
+        m_glView->setExternalPresentWidget(m_presentSurfaceWidget);
+        m_stackedLayout->removeWidget(m_presentSurfaceWidget);
+        m_stackedLayout->addWidget(m_presentSurfaceWidget);
+        m_presentSurfaceWidget->raise();
+    }
+
     void RvDocument::rebuildGLView(bool stereo, bool vsync, bool doubleBuffer, int red, int green, int blue, int alpha)
     {
         //
@@ -852,6 +928,10 @@ namespace Rv
         m_glView = newGLView;
         m_glView->show();
         m_glView->setFocus(Qt::OtherFocusReason);
+
+        // The new GLView has no present overlay; without this the surface stays
+        // on screen but is never fed another frame.
+        reattachPresentSurface();
 
         m_topViewToolBar->setDevice(m_glView->videoDevice());
 
@@ -935,6 +1015,26 @@ namespace Rv
         rebuildGLView(stereo, vsync, b, red, green, blue, alpha);
     }
 
+    bool RvDocument::present16FSupported()
+    {
+#ifdef PLATFORM_DARWIN
+        return true; // Metal/QRhi EDR surface
+#else
+        // Vulkan present surface exists, but only Wayland gives it a
+        // colour-managed swapchain worth having.
+        return QGuiApplication::platformName().startsWith(QLatin1String("wayland"));
+#endif
+    }
+
+    const char* RvDocument::present16FLabel()
+    {
+#ifdef PLATFORM_DARWIN
+        return "Metal 64 RGBA 16 bits/ch float";
+#else
+        return "Vulkan 64 RGBA 16 bits/ch float";
+#endif
+    }
+
     void RvDocument::setDisplayOutput(DisplayOutputType type)
     {
         const bool vsync = m_glView->format().swapInterval() == 1;
@@ -946,6 +1046,36 @@ namespace Rv
         int green = m_glView->format().greenBufferSize();
         int blue = m_glView->format().blueBufferSize();
         int alpha = m_glView->format().alphaBufferSize();
+
+        // 16f is not a QOpenGLWidget surface format: the GL widget keeps its
+        // default format and stays a transfer buffer, while the float precision
+        // and the colour-managed swapchain live in the platform present
+        // surface. So this case switches the surface on, not the GL bits.
+        if (type == PresentSurface16F)
+        {
+            if (!present16FSupported())
+                return;
+            IPCore::setDisplayHDRMode(IPCore::defaultDisplayHDRMode());
+            createPresentSurface();
+            // Deliberately no rebuildGLView(): the GL widget's format does not
+            // change (16f is not a QSurfaceFormat), only the present surface
+            // and the pipeline encoding, which the next graph evaluation picks
+            // up. Rebuilding here would also trip the isValid() check below,
+            // which is always false before the widget is shown and so always
+            // raises the "Display Configuration is Invalid" dialog.
+            m_glView->update();
+            return;
+        }
+
+        // Leaving 16f: drop the present surface so the GL widget presents
+        // directly again. Same reasoning — no rebuild needed unless the GL bit
+        // depths themselves change, which the switch below handles.
+        if (m_presentSurfaceWidget)
+        {
+            IPCore::setDisplayHDRMode(IPCore::DisplayHDRMode::Off);
+            destroyPresentSurface();
+            m_glView->update();
+        }
 
         switch (type)
         {
