@@ -6,6 +6,8 @@
 // Qt's QRhiSwapChainHdrInfo only returns fixed defaults on Wayland, so ask the
 // compositor through wp_color_management_v1. The compositor announces changes,
 // for example when the headroom of the display follows its brightness.
+//
+// On macOS, AppKit gives the current EDR headroom of each screen.
 //******************************************************************************
 #ifndef __rv_qt__DisplayLuminance__h__
 #define __rv_qt__DisplayLuminance__h__
@@ -39,13 +41,13 @@ namespace Rv
         void changed();
 
     private:
-        struct Wayland;
-        friend struct Wayland;
+        struct Source;
+        friend struct Source;
 
         void update(float white, float peak);
 
-        std::unique_ptr<Wayland> m_wayland;
-        QScreen* m_screen{nullptr}; // identity only, never dereferenced
+        std::unique_ptr<Source> m_source;
+        QScreen* m_screen{nullptr}; // identity only here
         QTimer m_settle;
         float m_white{0.0f};
         float m_peak{0.0f};

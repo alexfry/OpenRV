@@ -12,6 +12,8 @@
 #include <unistd.h>
 #include <wayland-client.h>
 #include "color-management-v1-client-protocol.h"
+#elif defined(PLATFORM_DARWIN)
+#include "DisplayLuminanceMac.h"
 #endif
 
 namespace Rv
@@ -23,9 +25,9 @@ namespace Rv
     //  Everything runs on Qt's own connection and default event queue, so the
     //  callbacks arrive on the GUI thread.
     //
-    struct DisplayLuminance::Wayland
+    struct DisplayLuminance::Source
     {
-        explicit Wayland(DisplayLuminance* owner)
+        explicit Source(DisplayLuminance* owner)
             : owner(owner)
         {
             auto* app = qGuiApp ? qGuiApp->nativeInterface<QNativeInterface::QWaylandApplication>() : nullptr;
@@ -36,7 +38,7 @@ namespace Rv
             static const wl_registry_listener listener = {
                 [](void* data, wl_registry* registry, uint32_t name, const char* interface, uint32_t)
                 {
-                    auto* self = static_cast<Wayland*>(data);
+                    auto* self = static_cast<Source*>(data);
                     if (!self->manager && !strcmp(interface, wp_color_manager_v1_interface.name))
                     {
                         self->manager =
@@ -52,7 +54,7 @@ namespace Rv
             wl_display_flush(display);
         }
 
-        ~Wayland()
+        ~Source()
         {
             // The connection may already be gone when Qt is shutting down.
             if (!qGuiApp)
@@ -78,7 +80,7 @@ namespace Rv
                 return;
 
             static const wp_color_management_output_v1_listener listener = {
-                [](void* data, wp_color_management_output_v1*) { static_cast<Wayland*>(data)->query(); },
+                [](void* data, wp_color_management_output_v1*) { static_cast<Source*>(data)->query(); },
             };
             cmOutput = wp_color_manager_v1_get_output(manager, output);
             wp_color_management_output_v1_add_listener(cmOutput, &listener, this);
@@ -91,7 +93,7 @@ namespace Rv
                 [](void*, wp_image_description_v1*, uint32_t, const char*) {},
                 [](void* data, wp_image_description_v1* description, uint32_t)
                 {
-                    auto* self = static_cast<Wayland*>(data);
+                    auto* self = static_cast<Source*>(data);
                     self->white = self->peak = self->targetPeak = 0;
                     self->info = wp_image_description_v1_get_information(description);
                     wp_image_description_info_v1_add_listener(self->info, &infoListener, self);
@@ -138,7 +140,7 @@ namespace Rv
         uint32_t targetPeak{0};
     };
 
-    const wp_color_manager_v1_listener DisplayLuminance::Wayland::managerListener = {
+    const wp_color_manager_v1_listener DisplayLuminance::Source::managerListener = {
         [](void*, wp_color_manager_v1*, uint32_t) {}, // supported_intent
         [](void*, wp_color_manager_v1*, uint32_t) {}, // supported_feature
         [](void*, wp_color_manager_v1*, uint32_t) {}, // supported_tf_named
@@ -146,12 +148,12 @@ namespace Rv
         [](void*, wp_color_manager_v1*) {},           // done
     };
 
-    const wp_image_description_info_v1_listener DisplayLuminance::Wayland::infoListener = {
+    const wp_image_description_info_v1_listener DisplayLuminance::Source::infoListener = {
         // done
         [](void* data, wp_image_description_info_v1* info)
         {
             wp_image_description_info_v1_destroy(info);
-            if (auto* self = static_cast<Wayland*>(data))
+            if (auto* self = static_cast<Source*>(data))
             {
                 self->info = nullptr;
                 // The target volume is what the display can show. The primary
@@ -167,7 +169,7 @@ namespace Rv
         // luminances
         [](void* data, wp_image_description_info_v1*, uint32_t, uint32_t maxLum, uint32_t referenceLum)
         {
-            if (auto* self = static_cast<Wayland*>(data))
+            if (auto* self = static_cast<Source*>(data))
             {
                 self->peak = maxLum;
                 self->white = referenceLum;
@@ -178,18 +180,53 @@ namespace Rv
         // target_luminance
         [](void* data, wp_image_description_info_v1*, uint32_t, uint32_t maxLum)
         {
-            if (auto* self = static_cast<Wayland*>(data))
+            if (auto* self = static_cast<Source*>(data))
                 self->targetPeak = maxLum;
         },
         [](void*, wp_image_description_info_v1*, uint32_t) {}, // target_max_cll
         [](void*, wp_image_description_info_v1*, uint32_t) {}, // target_max_fall
     };
 
+#elif defined(PLATFORM_DARWIN)
+
+    //
+    //  macOS only tells the headroom above SDR white, which follows the
+    //  brightness setting and starts low until HDR content is on screen. SDR
+    //  white is called 100 nits, as everywhere else in RV.
+    //
+    struct DisplayLuminance::Source
+    {
+        explicit Source(DisplayLuminance* owner)
+            : owner(owner)
+        {
+            // Queued, so that Qt has updated its screens by the time we ask.
+            observer = observeScreenParameters([owner]() { QTimer::singleShot(0, owner, [owner]() { owner->m_source->query(); }); });
+        }
+
+        ~Source() { stopObservingScreenParameters(observer); }
+
+        void setScreen(QScreen* newScreen)
+        {
+            screen = newScreen;
+            query();
+        }
+
+        void query()
+        {
+            const float headroom = currentEdrHeadroom(screen);
+            owner->update(headroom > 0.f ? 100.f : 0.f, 100.f * headroom);
+        }
+
+        DisplayLuminance* owner;
+        QScreen* screen{nullptr}; // reset by screenRemoved
+        void* observer{nullptr};
+    };
+
 #else
 
-    struct DisplayLuminance::Wayland
+    struct DisplayLuminance::Source
     {
-        explicit Wayland(DisplayLuminance*) {}
+        explicit Source(DisplayLuminance*) {}
 
         void setScreen(QScreen*) {}
     };
@@ -213,7 +250,7 @@ namespace Rv
                         setScreen(nullptr);
                 });
 
-        m_wayland = std::make_unique<Wayland>(this);
+        m_source = std::make_unique<Source>(this);
     }
 
     DisplayLuminance::~DisplayLuminance() = default;
@@ -223,7 +260,7 @@ namespace Rv
         if (screen == m_screen)
             return;
         m_screen = screen;
-        m_wayland->setScreen(screen);
+        m_source->setScreen(screen);
     }
 
     void DisplayLuminance::update(float white, float peak)

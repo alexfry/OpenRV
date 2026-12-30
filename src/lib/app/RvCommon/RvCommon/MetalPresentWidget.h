@@ -60,6 +60,9 @@ namespace Rv
         // makes the float transfer worth doing.
         bool edrSurfaceActive() const { return m_edrSurface; }
 
+        // False only once EDR turned out not to work here; true until then.
+        bool edrSurfacePossible() const { return m_edrSurface || !m_sc; }
+
         // Current EDR headroom of the display this window is on. 1.0 means no
         // headroom. Read from NSScreen, never QRhiSwapChain::hdrInfo(): Qt's
         // Metal backend reports a hardcoded dummy sdrWhiteLevel of 200.

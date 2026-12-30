@@ -646,7 +646,7 @@ namespace Rv
 
     float MetalPresentWidget::contentPeakNits(float displayWhite, float displayPeak) const
     {
-        if (!m_window->hdrPresent() || !m_window->edrSurfaceActive() || displayWhite <= 0.f || displayPeak <= 0.f)
+        if (!m_window->hdrPresent() || !m_window->edrSurfacePossible() || displayWhite <= 0.f || displayPeak <= 0.f)
             return 0.f;
 
         // The surface is relative to the display's white, so what counts is the

@@ -87,7 +87,7 @@ ELSE()
 ENDIF()
 
 IF(RV_TARGET_DARWIN)
-  LIST(APPEND _sources DisplayLink.cpp MetalPresentWidget.mm IOSurfaceSharedImage.mm)
+  LIST(APPEND _sources DisplayLink.cpp MetalPresentWidget.mm IOSurfaceSharedImage.mm DisplayLuminanceMac.mm)
 ENDIF()
 
 IF(RV_TARGET_DARWIN)

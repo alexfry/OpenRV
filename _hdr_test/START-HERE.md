@@ -116,11 +116,10 @@ It lives in **IPCore** because both readers need it from different libraries:
 
 **Merged with the Wayland branch**: both backends now sit behind
 `PresentSurface`, and the Display Output Format entry works on Wayland too. The
-merged code has been built and tested on Linux only; build it on the Mac before
-trusting it there.
+merged code has been built and tested on Linux and on macOS (Xcode 27.2).
 
 Not done: deriving the surface tag from the OCIO display, and doing anything
-with measured headroom.
+with measured headroom beyond the Auto peak of the dynamic ACES 2.0 output.
 
 ### Two traps in the surrounding code, found the hard way
 
@@ -344,9 +343,9 @@ Beyond the spikes:
    macOS throttles for brightness, thermals and other on-screen EDR content. So
    this is not just the multi-display case (surface tag pinned while the
    preferred description changes); it happens sitting still on one display.
-   Pin and warn, or follow? Design suggests pin + HUD warning. Nothing
-   currently reacts to headroom at all, though `MetalPresentWindow` measures
-   it.
+   Pin and warn, or follow? Design suggests pin + HUD warning. Only
+   the Auto peak of the dynamic ACES 2.0 output follows it so far
+   (`DisplayLuminance`).
 4. **`SurfaceCapabilities` shape** — worth designing carefully, since it is
    what an eventual OCIO negotiation API would consume. Taking a real
    two-platform implementation to OCIO #1996 is the strongest contribution
