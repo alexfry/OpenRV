@@ -187,6 +187,7 @@ namespace Rv
         static void enablePresent16F();
         void createPresentSurface();
         void updatePresentSurface();
+        static void updateAllPresentSurfaces();
         void destroyPresentSurface();
         void reattachPresentSurface();
         GLView* m_oldGLView;

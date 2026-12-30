@@ -897,6 +897,17 @@ namespace Rv
         m_glView->update();
     }
 
+    void RvDocument::updateAllPresentSurfaces()
+    {
+        // The HDR mode is shared by every window, so each one's surface has to
+        // follow it, not only the one the preference was applied to.
+        for (TwkApp::Document* d : RvApp()->documents())
+        {
+            if (auto* rvDoc = reinterpret_cast<RvDocument*>(d->opaquePointer()))
+                rvDoc->updatePresentSurface();
+        }
+    }
+
     void RvDocument::destroyPresentSurface()
     {
         if (!m_presentSurfaceWidget)
@@ -1097,7 +1108,7 @@ namespace Rv
             if (!present16FSupported())
                 return;
             enablePresent16F();
-            updatePresentSurface();
+            updateAllPresentSurfaces();
             // Deliberately no rebuildGLView(): the GL widget's format does not
             // change (16f is not a QSurfaceFormat), only the present surface
             // and the pipeline encoding, which the next graph evaluation picks
@@ -1111,7 +1122,7 @@ namespace Rv
         // Leaving 16f. Same reasoning — no rebuild needed unless the GL bit
         // depths themselves change, which the switch below handles.
         IPCore::setDisplayHDRMode(IPCore::DisplayHDRMode::Off);
-        updatePresentSurface();
+        updateAllPresentSurfaces();
 
         switch (type)
         {
