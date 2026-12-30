@@ -32,7 +32,6 @@ class QRhiGraphicsPipeline;
 class QRhiSwapChain;
 class QRhiRenderPassDescriptor;
 class QTimer;
-class QVulkanInstance;
 
 namespace Rv
 {
@@ -129,7 +128,6 @@ namespace Rv
         // From QRhiSwapChainHdrInfo when available; else env / 203 default.
         float m_sdrWhiteLevelNits = 0.f;
 
-        QVulkanInstance* m_inst = nullptr;
         QRhi* m_rhi = nullptr;
         std::unique_ptr<QRhiSwapChain> m_sc;
         std::unique_ptr<QRhiRenderPassDescriptor> m_rp;

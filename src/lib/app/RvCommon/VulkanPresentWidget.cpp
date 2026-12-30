@@ -77,6 +77,33 @@ namespace Rv
             return true;
         }
 
+        // One instance for every present window, kept until the process exits.
+        // Destroying an instance while another one presents to Wayland crashes
+        // the NVIDIA driver (620.85) at that one's next present. The native
+        // window's VkSurfaceKHR also depends on it.
+        QVulkanInstance* sharedVulkanInstance()
+        {
+            static QVulkanInstance* instance = nullptr;
+            if (instance)
+                return instance;
+
+            auto created = std::make_unique<QVulkanInstance>();
+            // External-memory capabilities are an instance extension on some stacks.
+            QByteArrayList instExt = QRhiVulkanInitParams::preferredInstanceExtensions();
+            if (!instExt.contains("VK_KHR_external_memory_capabilities"))
+                instExt.append("VK_KHR_external_memory_capabilities");
+            if (!instExt.contains("VK_KHR_get_physical_device_properties2"))
+                instExt.append("VK_KHR_get_physical_device_properties2");
+            created->setExtensions(instExt);
+            if (!created->create())
+            {
+                cerr << "ERROR: QVulkanInstance::create failed" << endl;
+                return nullptr;
+            }
+            instance = created.release();
+            return instance;
+        }
+
         float envFloat(const char* name, float fallback)
         {
             const char* e = getenv(name);
@@ -225,30 +252,20 @@ namespace Rv
         if (!handle() || !isExposed())
             return;
 
-        if (!m_inst)
+        if (!vulkanInstance())
         {
-            m_inst = new QVulkanInstance;
-            // External-memory capabilities are an instance extension on some stacks.
-            QByteArrayList instExt = QRhiVulkanInitParams::preferredInstanceExtensions();
-            if (!instExt.contains("VK_KHR_external_memory_capabilities"))
-                instExt.append("VK_KHR_external_memory_capabilities");
-            if (!instExt.contains("VK_KHR_get_physical_device_properties2"))
-                instExt.append("VK_KHR_get_physical_device_properties2");
-            m_inst->setExtensions(instExt);
-            if (!m_inst->create())
+            QVulkanInstance* instance = sharedVulkanInstance();
+            if (!instance)
             {
-                cerr << "ERROR: QVulkanInstance::create failed" << endl;
-                delete m_inst;
-                m_inst = nullptr;
                 // A failed instance is not evidence of low memory: general wording.
                 reportPresentFailure(false, "Vulkan instance creation");
                 return;
             }
-            setVulkanInstance(m_inst);
+            setVulkanInstance(instance);
         }
 
         QRhiVulkanInitParams params;
-        params.inst = m_inst;
+        params.inst = vulkanInstance();
         params.window = this;
         // Enable external memory so we can share color images with OpenGL (no readback).
         params.deviceExtensions = GlVkSharedImage::requiredDeviceExtensions();
@@ -405,12 +422,6 @@ namespace Rv
         m_sharedDirty = false;
         delete m_rhi;
         m_rhi = nullptr;
-        if (m_inst)
-        {
-            setVulkanInstance(nullptr);
-            delete m_inst;
-            m_inst = nullptr;
-        }
         m_pipelineBuilt = false;
         m_texSize = QSize();
         m_running = false;
