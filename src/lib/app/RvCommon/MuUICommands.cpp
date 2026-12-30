@@ -145,6 +145,8 @@ namespace Rv
             new Function(c, "framebufferPixelValue", framebufferPixelValue, None, Return, "vector float[4]", Parameters,
                          new Param(c, "px", "float"), new Param(c, "py", "float"), End),
 
+            new Function(c, "displayLuminance", displayLuminance, None, Return, "vector float[4]", End),
+
             new Function(c, "resizeFit", resizeFit, None, Return, "void", End),
 
             new Function(c, "setViewSize", setViewSize, None, Return, "void", Parameters, new Param(c, "width", "int"),
@@ -415,6 +417,25 @@ namespace Rv
             }
         }
 
+        NODE_RETURN(v);
+    }
+
+    // (content peak, white, peak, 0) of the display the view is on, in nits.
+    // All 0 when unknown. See GLView::displayLuminance().
+    NODE_IMPLEMENTATION(displayLuminance, Mu::Vector4f)
+    {
+        Session* s = Session::currentSession();
+        RvDocument* doc = reinterpret_cast<RvDocument*>(s->opaquePointer());
+
+        GLView::Luminance luminance;
+        if (GLView* glview = dynamic_cast<GLView*>(doc->view()))
+            luminance = glview->displayLuminance();
+
+        Mu::Vector4f v;
+        v[0] = luminance.contentPeak;
+        v[1] = luminance.white;
+        v[2] = luminance.peak;
+        v[3] = 0;
         NODE_RETURN(v);
     }
 

@@ -84,6 +84,7 @@ Table 1. OCIO Node Properties
 | string ocio_display.display | OCIO display name when ocio.function == "display" |
 | string ocio_display.view | OCIO view name when ocio.function == "display" |
 | int ocio_aces2.active | If non-0 and ocio.function == "display", render with the ACES 2.0 output transform at ocio_aces2.peakNits instead of using ocio_display.display and ocio_display.view |
+| int ocio_aces2.auto | If non-0, the OCIO source setup package sets ocio_aces2.peakNits to the peak of the display RV is on, and follows it when it changes (HDR on Wayland only) |
 | float ocio_aces2.peakNits | Peak luminance in nits, relative to a 100 nit diffuse white (100 to 10000; limited to 100 for sRGB encoding) |
 | string ocio_aces2.gamut | Limiting gamut: P3-D65, Rec.709 or Rec.2020 |
 | string ocio_aces2.encoding | Output encoding: auto (follows RV_HDR and RV_HDR_PRESENT), sRGB, DisplayP3-HDR or Rec.2100-PQ |

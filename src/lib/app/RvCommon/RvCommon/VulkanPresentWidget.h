@@ -58,6 +58,10 @@ namespace Rv
         void setHdrPresent(bool enabled);
         bool hdrPresent() const { return m_hdr; }
         PresentMode presentMode() const { return m_presentMode; }
+
+        // Brightest value the image can use on a display with this white and
+        // peak, in the units it is rendered in (1.0 = 100 nits).
+        float contentPeakNits(float displayWhite, float displayPeak) const;
         // True when the present path requires float transfer (p3extended).
         static bool presentModeNeedsFloatTransfer();
 

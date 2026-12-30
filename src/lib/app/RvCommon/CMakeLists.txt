@@ -50,6 +50,7 @@ SET(_sources
     GLView.cpp
     VulkanPresentWidget.cpp
     GlVkSharedImage.cpp
+    DisplayLuminance.cpp
     TwkQTAction.cpp
     MediaDirModel.cpp
     RvNetworkDialog.cpp
@@ -493,6 +494,55 @@ IF(RV_TARGET_LINUX)
     ${_target}
     PRIVATE X11 ${_rvcommon_link_libraries}
   )
+
+  # Optional: read the display's white and peak luminance from the Wayland compositor (wp_color_management_v1). See DisplayLuminance.h.
+  IF(RV_VFX_PLATFORM STRGREATER_EQUAL CY2024)
+    FIND_PACKAGE(PkgConfig QUIET)
+    FIND_PROGRAM(WAYLAND_SCANNER_EXECUTABLE wayland-scanner)
+    IF(PkgConfig_FOUND)
+      PKG_CHECK_MODULES(RV_WAYLAND_CLIENT QUIET IMPORTED_TARGET wayland-client)
+      PKG_GET_VARIABLE(_wayland_protocols_dir wayland-protocols pkgdatadir)
+    ENDIF()
+    SET(_color_management_xml
+        "${_wayland_protocols_dir}/staging/color-management/color-management-v1.xml"
+    )
+    IF(RV_WAYLAND_CLIENT_FOUND
+       AND WAYLAND_SCANNER_EXECUTABLE
+       AND EXISTS "${_color_management_xml}"
+    )
+      SET(_color_management_header
+          ${CMAKE_CURRENT_BINARY_DIR}/color-management-v1-client-protocol.h
+      )
+      SET(_color_management_code
+          ${CMAKE_CURRENT_BINARY_DIR}/color-management-v1-protocol.c
+      )
+      ADD_CUSTOM_COMMAND(
+        OUTPUT ${_color_management_header} ${_color_management_code}
+        COMMAND ${WAYLAND_SCANNER_EXECUTABLE} client-header ${_color_management_xml} ${_color_management_header}
+        COMMAND ${WAYLAND_SCANNER_EXECUTABLE} private-code ${_color_management_xml} ${_color_management_code}
+        DEPENDS ${_color_management_xml}
+        VERBATIM
+      )
+      TARGET_SOURCES(
+        ${_target}
+        PRIVATE ${_color_management_header} ${_color_management_code}
+      )
+      TARGET_INCLUDE_DIRECTORIES(
+        ${_target}
+        PRIVATE ${CMAKE_CURRENT_BINARY_DIR}
+      )
+      TARGET_COMPILE_DEFINITIONS(
+        ${_target}
+        PRIVATE RV_WAYLAND_COLOR_MANAGEMENT
+      )
+      TARGET_LINK_LIBRARIES(
+        ${_target}
+        PRIVATE PkgConfig::RV_WAYLAND_CLIENT
+      )
+    ELSE()
+      MESSAGE(STATUS "Wayland color management not found: the display's peak luminance won't be detected")
+    ENDIF()
+  ENDIF()
 ENDIF()
 
 IF(RV_TARGET_WINDOWS)

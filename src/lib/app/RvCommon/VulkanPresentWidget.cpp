@@ -1137,6 +1137,20 @@ namespace Rv
         return scale;
     }
 
+    float VulkanPresentWindow::contentPeakNits(float displayWhite, float displayPeak) const
+    {
+        if (!m_hdr || displayWhite <= 0.f || displayPeak <= 0.f)
+            return 0.f;
+
+        // Linear: content white lands on the display's white, so what counts
+        // is the headroom above it.
+        if (m_presentMode == PresentMode::P3Extended)
+            return 100.f * displayPeak / displayWhite / linearSdrWhiteMatchScale();
+
+        // PQ is absolute.
+        return wantPqSdrWhiteScale() ? displayPeak / pqSdrWhiteScale() : displayPeak;
+    }
+
     void VulkanPresentWindow::exposeEvent(QExposeEvent*)
     {
         if (isExposed())

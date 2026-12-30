@@ -138,6 +138,9 @@ namespace IPCore
         // function ignores ocio_display.display/view and builds the ACES 2.0
         // rendering for an arbitrary peak luminance instead.
         declareProperty<IntProperty>("ocio_aces2.active", 0);
+        // auto: whoever knows the display (ocio_source_setup) keeps peakNits
+        // up to date. The node itself only uses peakNits.
+        declareProperty<IntProperty>("ocio_aces2.auto", 0);
         declareProperty<FloatProperty>("ocio_aces2.peakNits", 1000.0f);
         declareProperty<StringProperty>("ocio_aces2.gamut", "P3-D65");
         declareProperty<StringProperty>("ocio_aces2.encoding", "auto");

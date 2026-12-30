@@ -74,6 +74,7 @@ namespace Rv
     NODE_DECLARATION(prefTabWidget, Mu::Pointer);
     NODE_DECLARATION(sessionBottomToolBar, Mu::Pointer);
     NODE_DECLARATION(networkAccessManager, Mu::Pointer);
+    NODE_DECLARATION(displayLuminance, Mu::Vector4f);
     NODE_DECLARATION(queryDriverAttribute, Mu::Pointer);
     NODE_DECLARATION(setDriverAttribute, void);
     NODE_DECLARATION(setPresentationMode, void);

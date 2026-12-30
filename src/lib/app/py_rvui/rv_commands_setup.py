@@ -238,6 +238,7 @@ all_mu_commands = [
     "beginCompoundCommand",
     "setCacheMode",
     "sourcePixelValue",
+    "displayLuminance",
     "framebufferPixelValue",
     "setByteProperty",
     "inc",

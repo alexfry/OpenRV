@@ -27,6 +27,7 @@ namespace Rv
 {
     class RvDocument;
     class QTGLVideoDevice;
+    class DisplayLuminance;
 
     class GLView
         : public QOpenGLWidget
@@ -73,6 +74,18 @@ namespace Rv
         // True when blitting the GL FBO to an alternate present widget (Vulkan
         // QRhi or CPU QWidget) because Qt QOpenGLWidget composite is broken.
         bool usingExternalPresent() const { return m_presentOverlay != nullptr; }
+
+        // White and peak of the display the view is on, and the brightest
+        // value the image can use there (see VulkanPresentWindow). In nits,
+        // all 0 when unknown.
+        struct Luminance
+        {
+            float contentPeak{0.0f};
+            float white{0.0f};
+            float peak{0.0f};
+        };
+
+        Luminance displayLuminance() const;
 
         // Attach a present surface created before this GLView (Vulkan seed).
         // Does not take ownership if parented elsewhere.
@@ -127,6 +140,8 @@ namespace Rv
         QWidget* m_presentOverlay;
         // RGBA16F (or 32F) FBO for p3extended float transfer; null when unused.
         std::unique_ptr<QOpenGLFramebufferObject> m_floatPresentFbo;
+        // White and peak of the display the view is on. HDR present only.
+        std::unique_ptr<DisplayLuminance> m_displayLuminance;
     };
 
 } // namespace Rv

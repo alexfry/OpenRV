@@ -15,6 +15,7 @@
 #include <RvCommon/GLView.h>
 #include <RvCommon/QTGLVideoDevice.h>
 #include <RvCommon/VulkanPresentWidget.h>
+#include <RvCommon/DisplayLuminance.h>
 #include <TwkGLF/GLFence.h>
 #include <RvCommon/InitGL.h>
 #include <RvCommon/RvDocument.h>
@@ -340,6 +341,19 @@ namespace Rv
             connect(vk, &VulkanPresentWidget::presentRecovered, this, [this]() { update(); });
             connect(vk, &VulkanPresentWidget::presentNeedsRefresh, this, [this]() { update(); });
             vk->setHdrPresent(wantHdrDisplay());
+            if (wantHdrDisplay())
+            {
+                m_displayLuminance = std::make_unique<DisplayLuminance>();
+                connect(m_displayLuminance.get(), &DisplayLuminance::changed, this,
+                        [this]()
+                        {
+                            const Luminance luminance = displayLuminance();
+                            cout << "INFO: display luminance: white=" << luminance.white << " peak=" << luminance.peak
+                                 << " nits, content peak=" << luminance.contentPeak << endl;
+                            if (m_doc && m_doc->session() && !m_stopProcessingEvents)
+                                m_doc->session()->userGenericEvent("display-luminance-changed", "");
+                        });
+            }
             cout << "INFO: Wayland Vulkan present attached (QRhi/Vulkan; GL FBO → texture). "
                     "HDR request="
                  << (wantHdrDisplay() ? "yes" : "no") << endl;
@@ -667,8 +681,25 @@ namespace Rv
         }
     }
 
+    GLView::Luminance GLView::displayLuminance() const
+    {
+        Luminance luminance;
+        auto* vk = qobject_cast<VulkanPresentWidget*>(m_presentOverlay);
+        if (m_displayLuminance && vk)
+        {
+            luminance.white = m_displayLuminance->white();
+            luminance.peak = m_displayLuminance->peak();
+            luminance.contentPeak = vk->presentWindow()->contentPeakNits(luminance.white, luminance.peak);
+        }
+        return luminance;
+    }
+
     void GLView::updateCpuPresentFallback()
     {
+        // Follow the window to another display.
+        if (m_displayLuminance)
+            m_displayLuminance->setScreen(screen());
+
         presentExternalFrame();
     }
 
@@ -1049,6 +1080,11 @@ namespace Rv
             event->accept();
             return true;
         }
+
+        // The window moved to another display, or its display went away. That
+        // doesn't always come with a repaint.
+        if (event->type() == QEvent::ScreenChangeInternal && m_displayLuminance)
+            m_displayLuminance->setScreen(screen());
 
         //
         //  We want to exclude the "click-through" clicks on

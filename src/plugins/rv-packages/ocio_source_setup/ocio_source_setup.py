@@ -3,7 +3,7 @@
 #
 # SPDX-License-Identifier: Apache-2.0
 #
-from rv import rvtypes, commands
+from rv import rvtypes, commands, extra_commands
 import os
 import PyOpenColorIO as OCIO
 
@@ -212,10 +212,43 @@ def aces2DisplayNode(group):
     return groupMemberOfType(groupMemberOfType(group, "RVDisplayPipelineGroup"), "OCIODisplay")
 
 
-def setACES2(group, peak=None, gamut=None):
+def aces2DisplayPeak():
+    """
+    Peak for the display RV is on, or None when unknown. Rounded down in steps:
+    each new peak needs a new shader, and going over would clip highlights.
+    """
+    try:
+        peak = commands.displayLuminance()[0]
+    except Exception:
+        return None
+    if peak <= 0:
+        return None
+    step = 10 if peak < 500 else 25
+    return min(max(100, int(peak / step + 1e-3) * step), 10000)
+
+
+def followDisplayPeak():
+    "Apply the display's current peak to every display group set to Auto"
+    peak = aces2DisplayPeak()
+    if peak is None:
+        return
+    for group in commands.nodesOfType("RVDisplayGroup"):
+        node = aces2DisplayNode(group)
+        if node is None or commands.getIntProperty(node + ".ocio_aces2.auto")[0] == 0:
+            continue
+        if commands.getFloatProperty(node + ".ocio_aces2.peakNits")[0] != peak:
+            commands.setFloatProperty(node + ".ocio_aces2.peakNits", [float(peak)], True)
+            commands.redraw()
+
+
+def setACES2(group, peak=None, gamut=None, auto=None):
     node = aces2DisplayNode(group)
+    if auto:
+        peak = aces2DisplayPeak()
     # As in ocioDisplayEvent: build the shader once, after everything is set.
     commands.setIntProperty(node + ".ocio.active", [0], True)
+    if auto is not None:
+        commands.setIntProperty(node + ".ocio_aces2.auto", [1 if auto else 0], True)
     if peak is not None:
         commands.setFloatProperty(node + ".ocio_aces2.peakNits", [float(peak)], True)
     if gamut is not None:
@@ -225,9 +258,19 @@ def setACES2(group, peak=None, gamut=None):
     commands.redraw()
 
 
-def aces2Event(group, peak=None, gamut=None):
+def aces2Event(group, peak=None, gamut=None, auto=None):
     def F(event):
-        setACES2(group, peak, gamut)
+        setACES2(group, peak, gamut, auto)
+        node = aces2DisplayNode(group)
+        extra_commands.displayFeedback(
+            "ACES 2.0: %d nits%s, %s"
+            % (
+                commands.getFloatProperty(node + ".ocio_aces2.peakNits")[0],
+                " (Auto)" if commands.getIntProperty(node + ".ocio_aces2.auto")[0] else "",
+                commands.getStringProperty(node + ".ocio_aces2.gamut")[0],
+            ),
+            3.0,
+        )
 
     return F
 
@@ -242,22 +285,27 @@ def aces2CustomPeakEvent(group):
         current = commands.getFloatProperty(aces2DisplayNode(group) + ".ocio_aces2.peakNits")[0]
         peak, ok = QInputDialog.getDouble(None, "Dynamic ACES 2.0", "Peak luminance (nits)", current, 100.0, 10000.0, 0)
         if ok:
-            setACES2(group, peak)
+            setACES2(group, peak, auto=False)
 
     return F
 
 
-def aces2MenuCheck(group, peak=None, gamut=None, custom=False):
+def aces2MenuCheck(group, peak=None, gamut=None, custom=False, auto=False):
     def F():
         try:
+            if auto and aces2DisplayPeak() is None:
+                return commands.DisabledMenuState
             node = aces2DisplayNode(group)
             if commands.getIntProperty(node + ".ocio.active")[0] == 0 or commands.getIntProperty(node + ".ocio_aces2.active")[0] == 0:
                 return commands.UncheckedMenuState
             currentPeak = commands.getFloatProperty(node + ".ocio_aces2.peakNits")[0]
-            if custom:
-                checked = currentPeak not in ACES2_PEAKS
+            following = commands.getIntProperty(node + ".ocio_aces2.auto")[0] != 0
+            if auto:
+                checked = following
+            elif custom:
+                checked = not following and currentPeak not in ACES2_PEAKS
             elif peak is not None:
-                checked = currentPeak == peak
+                checked = not following and currentPeak == peak
             else:
                 checked = commands.getStringProperty(node + ".ocio_aces2.gamut")[0] == gamut
             return commands.CheckedMenuState if checked else commands.UncheckedMenuState
@@ -268,7 +316,8 @@ def aces2MenuCheck(group, peak=None, gamut=None, custom=False):
 
 
 def aces2Menu(group):
-    menu = [("%d nits" % p, aces2Event(group, peak=p), None, aces2MenuCheck(group, peak=p)) for p in ACES2_PEAKS]
+    menu = [("Auto (Follow Display)", aces2Event(group, auto=True), None, aces2MenuCheck(group, auto=True)), ("_", None)]
+    menu += [("%d nits" % p, aces2Event(group, peak=p, auto=False), None, aces2MenuCheck(group, peak=p)) for p in ACES2_PEAKS]
     menu += [("Custom Peak...", aces2CustomPeakEvent(group), None, aces2MenuCheck(group, custom=True)), ("_", None)]
     menu += [(g, aces2Event(group, gamut=g), None, aces2MenuCheck(group, gamut=g)) for g in ACES2_GAMUTS]
     return menu
@@ -596,6 +645,10 @@ class OCIOSourceSetupMode(rvtypes.MinorMode):
         except Exception as inst:
             print((str(inst), node))
 
+    def displayLuminanceChanged(self, event):
+        event.reject()
+        followDisplayPeak()
+
     def maybeUpdateViews(self, event):
         event.reject()
         if event.contents().endswith("ocio_display.display"):
@@ -839,6 +892,7 @@ class OCIOSourceSetupMode(rvtypes.MinorMode):
                 ("graph-new-node", self.checkForDisplayGroup, ""),
                 ("graph-node-inputs-changed", self.checkForDisplayGroup, ""),
                 ("graph-state-change", self.maybeUpdateViews, ""),
+                ("display-luminance-changed", self.displayLuminanceChanged, ""),
             ],
             self.buildOCIOMenu(),
             "source_setup",
