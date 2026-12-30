@@ -137,6 +137,8 @@ namespace Rv
         // EDR wants the RGBA16F path: an 8-bit grab cannot carry values > 1.0.
         bool needsFloatTransfer() const override;
 
+        float contentPeakNits(float displayWhite, float displayPeak) const override;
+
         // Zero-copy GL -> Metal via IOSurface. Falls back to GLView's CPU
         // readback if the share cannot be set up.
         bool usingGpuInterop() const override;

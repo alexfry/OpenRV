@@ -97,26 +97,27 @@ mechanism; the preference overrides them.
 | Variable | Meaning |
 |---|---|
 | `RV_HDR=1` | enable the HDR display path (also opts macOS into the Metal surface) |
-| `RV_HDR_ENCODING=pq\|p3extended` | buffer encoding. Default `p3extended` on macOS, `pq` elsewhere |
+| `RV_HDR_PRESENT=pq\|p3extended` | buffer encoding, and on Wayland the surface. Default `p3extended` on macOS, `pq` elsewhere. Wayland also has `p3linear` and `srgblinear`, which decode PQ codes |
+| `RV_HDR_ENCODING=pq\|p3extended` | same, when `RV_HDR_PRESENT` is not set |
+| `RV_HDR_SDR_WHITE` | macOS with PQ: nits that land on SDR white. Default 100, so white matches P3 Extended |
 | `RV_METAL_PRESENT` | force the Metal surface on/off independently of `RV_HDR` |
 | `RV_MACOS_PRESENT_MODE` | override the present-shader decode mode |
 | `RV_MACOS_GPU_INTEROP=0` | force the CPU readback path instead of IOSurface |
 | `RV_METAL_PRESENT_DEBUG=1` | log widget/container/window visibility and sizes |
 
 **Three stages must agree on the encoding**: `DisplayIPNode` (what goes in the
-buffer) → `GLView` (how the GL surface is tagged) → `MetalPresentWidget` (which
-decode mode). They now all read `IPCore::displayHDRMode()`, so they cannot
+buffer) → `GLView` (how the GL surface is tagged) → the present surface (which
+decode mode). The dynamic ACES 2.0 output in `OCIOIPNode` is a fourth. They now all read `IPCore::displayHDRMode()`, so they cannot
 drift apart — but that enum is still a stand-in for the descriptor-driven
 resolver in `HDR-SURFACE-DESIGN.md` §3.
 
 It lives in **IPCore** because both readers need it from different libraries:
 `Rv::Options` is in RvApp, *above* IPCore, so it cannot be the home.
 
-**Linux is unaffected** by all of it: `RV_HDR_ENCODING` defaults to `pq` off
-Darwin, the Vulkan sources are unchanged, and `VulkanPresentWidget.cpp` /
-`GlVkSharedImage.cpp` were never edited. **But none of it has been compiled on
-Linux** — the `PresentSurface` refactor touches `GLView.cpp`, so rebuild on the
-Arch box before trusting it there.
+**Merged with the Wayland branch**: both backends now sit behind
+`PresentSurface`, and the Display Output Format entry works on Wayland too. The
+merged code has been built and tested on Linux only; build it on the Mac before
+trusting it there.
 
 Not done: deriving the surface tag from the OCIO display, and doing anything
 with measured headroom.

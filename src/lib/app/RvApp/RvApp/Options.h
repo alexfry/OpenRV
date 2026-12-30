@@ -187,6 +187,7 @@ namespace Rv
         int dispGreenBits;
         int dispBlueBits;
         int dispAlphaBits;
+        int dispPresentSurface16F;
         char* networkHost;
         std::string networkHostBuf;
         char* networkTag;

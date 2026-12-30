@@ -105,7 +105,7 @@ namespace Rv
         void startRetryTimer();
         void onRetryTick();
         void selectSwapChainFormat();
-        static PresentMode presentModeFromEnv();
+        static PresentMode requestedPresentMode();
         // Compositor SDR white in nits (swapchain / env / 203).
         float resolveSdrWhiteNits() const;
         // Fragment mode: 0 pass, 1 PQ×scale, 2 PQ→linear, 3 sRGB-TF→linear P3
@@ -187,6 +187,11 @@ namespace Rv
         // Interface form of the static above; keeps the existing call sites and
         // the .cpp untouched.
         bool needsFloatTransfer() const override { return presentModeNeedsFloatTransfer(); }
+
+        float contentPeakNits(float displayWhite, float displayPeak) const override
+        {
+            return m_window ? m_window->contentPeakNits(displayWhite, displayPeak) : 0.0f;
+        }
         bool usingGpuInterop() const override;
         bool ensureGpuInterop(QOpenGLContext* glctx, const QSize& pixelSize,
                               bool float16) override;

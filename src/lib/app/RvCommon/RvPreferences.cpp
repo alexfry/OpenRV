@@ -1019,6 +1019,7 @@ namespace Rv
         opts.dispGreenBits = settings.value("dispBlueBits", opts.dispGreenBits).toInt();
         opts.dispBlueBits = settings.value("dispGreenBits", opts.dispBlueBits).toInt();
         opts.dispAlphaBits = settings.value("dispAlphaBits", opts.dispAlphaBits).toInt();
+        opts.dispPresentSurface16F = settings.value("dispPresentSurface16F", opts.dispPresentSurface16F).toInt();
         settings.endGroup();
 
         //----------------------------------------------------------------------

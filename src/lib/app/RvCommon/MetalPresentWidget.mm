@@ -60,6 +60,10 @@ namespace Rv
             return strcmp(v, "0") && strcasecmp(v, "false") && strcasecmp(v, "off")
                    && strcasecmp(v, "no");
         }
+
+        // PQ codes only: the nits that land on 1.0 (SDR white). RV encodes 1.0
+        // as 100 nits, so this keeps white where P3 Extended puts it.
+        float pqSdrWhiteNits() { return envFloat("RV_HDR_SDR_WHITE", 100.f); }
     } // namespace
 
     //--------------------------------------------------------------------------
@@ -497,10 +501,7 @@ namespace Rv
                 mode = int(envFloat("RV_MACOS_PRESENT_MODE", pq ? 2.f : 3.f));
             }
 
-            // Nits that should land on 1.0 (SDR white). 203 is the usual
-            // graphics/reference white for PQ mastering and matches the
-            // Linux backend's default.
-            const float sdrWhite = envFloat("RV_HDR_SDR_WHITE", 203.f);
+            const float sdrWhite = pqSdrWhiteNits();
 
             // No Wayland-style white-match boost here: on an extended-linear
             // macOS surface linear 1.0 already is SDR white.
@@ -634,6 +635,17 @@ namespace Rv
     bool MetalPresentWidget::hdrPresent() const { return m_window->hdrPresent(); }
 
     bool MetalPresentWidget::needsFloatTransfer() const { return m_window->hdrPresent(); }
+
+    float MetalPresentWidget::contentPeakNits(float displayWhite, float displayPeak) const
+    {
+        if (!m_window->hdrPresent() || !m_window->edrSurfaceActive() || displayWhite <= 0.f || displayPeak <= 0.f)
+            return 0.f;
+
+        // The surface is relative to the display's white, so what counts is the
+        // headroom above it. PQ codes put sdrWhite nits on white.
+        const bool pq = IPCore::displayHDRMode() == IPCore::DisplayHDRMode::PQ;
+        return (pq ? pqSdrWhiteNits() : 100.f) * displayPeak / displayWhite;
+    }
 
     bool MetalPresentWidget::usingGpuInterop() const { return m_window->usingGpuInterop(); }
 

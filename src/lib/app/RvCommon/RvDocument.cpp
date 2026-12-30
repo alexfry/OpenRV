@@ -197,6 +197,16 @@ namespace Rv
         //
         //
 
+        // Restore the saved 16f output once per run, before anything reads the
+        // HDR mode. RV_HDR, on or off, wins over the preference.
+        static bool restored = false;
+        if (!restored)
+        {
+            restored = true;
+            if (opts.dispPresentSurface16F && !getenv("RV_HDR") && present16FSupported())
+                enablePresent16F();
+        }
+
         if (docs.empty())
         {
             m_glView =
@@ -856,6 +866,35 @@ namespace Rv
              << endl;
     }
 
+    void RvDocument::enablePresent16F()
+    {
+        // The entry promises 16 bits/ch float, which is what P3 Extended uses;
+        // PQ goes through an integer buffer. RV_HDR_PRESENT can still pick PQ.
+        if (!IPCore::displayHDREnabled())
+            IPCore::setDisplayHDRMode(IPCore::requestedDisplayHDRMode(IPCore::DisplayHDRMode::P3Extended));
+    }
+
+    void RvDocument::updatePresentSurface()
+    {
+        // Replace the surface rather than re-tag it: its color space is fixed
+        // when the native window is created. Whether SDR gets one at all is up
+        // to createPresentSurface(): Wayland needs it, macOS doesn't.
+        auto* surface = dynamic_cast<PresentSurface*>(m_presentSurfaceWidget);
+        if ((surface && surface->hdrPresent()) == wantHdrPresent())
+            return;
+        destroyPresentSurface();
+        createPresentSurface();
+
+        // Dynamic ACES 2.0 shaders are built for one encoding.
+        for (const auto& [name, node] : m_session->graph().nodeMap())
+        {
+            if (auto* encoding = node->property<IPCore::IPNode::StringProperty>("ocio_aces2.encoding"))
+                node->propertyChanged(encoding);
+        }
+
+        m_glView->update();
+    }
+
     void RvDocument::destroyPresentSurface()
     {
         if (!m_presentSurfaceWidget)
@@ -1055,8 +1094,8 @@ namespace Rv
         {
             if (!present16FSupported())
                 return;
-            IPCore::setDisplayHDRMode(IPCore::defaultDisplayHDRMode());
-            createPresentSurface();
+            enablePresent16F();
+            updatePresentSurface();
             // Deliberately no rebuildGLView(): the GL widget's format does not
             // change (16f is not a QSurfaceFormat), only the present surface
             // and the pipeline encoding, which the next graph evaluation picks
@@ -1067,15 +1106,10 @@ namespace Rv
             return;
         }
 
-        // Leaving 16f: drop the present surface so the GL widget presents
-        // directly again. Same reasoning — no rebuild needed unless the GL bit
+        // Leaving 16f. Same reasoning — no rebuild needed unless the GL bit
         // depths themselves change, which the switch below handles.
-        if (m_presentSurfaceWidget)
-        {
-            IPCore::setDisplayHDRMode(IPCore::DisplayHDRMode::Off);
-            destroyPresentSurface();
-            m_glView->update();
-        }
+        IPCore::setDisplayHDRMode(IPCore::DisplayHDRMode::Off);
+        updatePresentSurface();
 
         switch (type)
         {

@@ -654,6 +654,7 @@ namespace Rv
             return;
         m_presentOverlay->removeEventFilter(this);
         m_presentOverlay = nullptr;
+        m_displayLuminance.reset();
         // The float FBO is only wanted while a present surface needs it;
         // ensureFloatPresentFbo() releases it on the next paint, with a current
         // GL context.
@@ -715,12 +716,12 @@ namespace Rv
     GLView::Luminance GLView::displayLuminance() const
     {
         Luminance luminance;
-        auto* vk = qobject_cast<VulkanPresentWidget*>(m_presentOverlay);
-        if (m_displayLuminance && vk)
+        const PresentSurface* surface = presentSurface();
+        if (m_displayLuminance && surface)
         {
             luminance.white = m_displayLuminance->white();
             luminance.peak = m_displayLuminance->peak();
-            luminance.contentPeak = vk->presentWindow()->contentPeakNits(luminance.white, luminance.peak);
+            luminance.contentPeak = surface->contentPeakNits(luminance.white, luminance.peak);
         }
         return luminance;
     }

@@ -154,7 +154,7 @@ Intended buffer (OCIO **Display P3** or Mac-style EDR OT):
 
 Shader mode 3: per-channel IEC sRGB **EOTF** (not OETF). Verified vs OCIO
 Display P3 Un-tone-mapped (code 1.825 → linear 4.0). Then optional
-× `sdrWhite/refWhite` for UI white match (`RV_HDR_LINEAR_SDR_MATCH`, default on).
+× `sdrWhite/refWhite` for UI white match (`RV_HDR_LINEAR_SDR_MATCH`, default off).
 
 **Do not** pair `p3extended` with a Rec.2100-PQ OCIO view — use Display P3
 (gamma-encoded), not PQ. PQ views belong with `pq` / `p3linear`.
@@ -202,7 +202,7 @@ look **dimmer than desktop UI white** if chrome sits near 203 nits.
 |------------|-----|
 | A — PQ scale | `RV_HDR_PQ_SDR_SCALE=1` → PQ→lin→×(sdrWhite/refWhite)→PQ in present shader |
 | B — linear surface | `RV_HDR_PRESENT=p3linear` → 1.0 = compositor SDR white |
-| C — EDR-style | `RV_HDR_PRESENT=p3extended` + linear white-match |
+| C — EDR-style | `RV_HDR_PRESENT=p3extended` (`RV_HDR_LINEAR_SDR_MATCH=1` if white looks too dark) |
 
 **Policy:** use compositor-reported `sdrWhiteLevel` as-is when available; fallback
 default is **203**. Never invent 200 when you mean 203; do not snap compositor
@@ -220,7 +220,7 @@ values randomly.
 | `QT_WIDGETS_RHI_BACKEND=vulkan` | set by wrapper when HDR/Wayland | Vulkan RHI (pure QOpenGLWidget is black on this NVIDIA stack) |
 | **`RV_HDR_PRESENT`** | `pq` | `pq` \| `p3linear` \| `srgblinear` \| `p3extended` |
 | **`RV_HDR_PQ_SDR_SCALE=1`** | off | PQ path: × sdrWhite/refWhite in PQ domain |
-| **`RV_HDR_LINEAR_SDR_MATCH`** | **on** for `p3extended` | After sRGB EOTF, × sdrWhite/refWhite |
+| **`RV_HDR_LINEAR_SDR_MATCH`** | off | `p3extended`: after sRGB EOTF, × sdrWhite/refWhite |
 | **`RV_HDR_SDR_WHITE`** | swapchain report, else **203** | Compositor SDR white nits |
 | **`RV_HDR_PQ_REF_WHITE`** | **100** | Content reference white nits |
 | **`RV_HDR_GL_VK_INTEROP=0`** | **on** (interop enabled) | Force CPU readback present |

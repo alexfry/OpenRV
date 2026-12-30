@@ -8,14 +8,16 @@
 // different libraries:
 //
 //   DisplayIPNode (IPCore)   decides what encoding goes *into* the buffer
+//   OCIOIPNode    (OCIONodes) same, for the dynamic ACES 2.0 rendering
 //   GLView        (RvCommon) decides how the GL surface is tagged, and which
 //                            present surface to create
 //
 // Rv::Options lives in RvApp, above IPCore, so it cannot be the home. Higher
 // layers call the setter; everyone reads the getter.
 //
-// Seeded from RV_HDR / RV_HDR_ENCODING on first use so existing scripts and the
-// env-var workflow keep working, then overridden by the preference.
+// Seeded from RV_HDR and RV_HDR_PRESENT (or RV_HDR_ENCODING) on first use so
+// existing scripts and the env-var workflow keep working, then overridden by the
+// preference.
 //
 // This is a deliberately thin stand-in for the descriptor-driven resolver in
 // _hdr_test/HDR-SURFACE-DESIGN.md §3, which will eventually derive the encoding
@@ -49,6 +51,10 @@ namespace IPCore
     // True for any mode other than Off. Replaces the duplicated
     // wantHdrDisplay() helpers that read RV_HDR directly.
     bool displayHDREnabled();
+
+    // The encoding RV_HDR_PRESENT or RV_HDR_ENCODING asks for, whether or not
+    // HDR is on. fallback when neither is set.
+    DisplayHDRMode requestedDisplayHDRMode(DisplayHDRMode fallback);
 
     // The platform's natural mode, used when the user asks for HDR without
     // saying which encoding: P3Extended on macOS (Qt's Metal backend has no

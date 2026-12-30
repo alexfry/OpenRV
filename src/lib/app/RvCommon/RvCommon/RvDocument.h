@@ -184,7 +184,9 @@ namespace Rv
         QWidget* m_presentSurfaceWidget = nullptr;
 
         static bool wantHdrPresent();
+        static void enablePresent16F();
         void createPresentSurface();
+        void updatePresentSurface();
         void destroyPresentSurface();
         void reattachPresentSurface();
         GLView* m_oldGLView;

@@ -10,6 +10,7 @@
 #include <OCIONodes/ConfigIOProxy.h>
 #include <OCIONodes/OCIO1DLUT.h>
 #include <OCIONodes/OCIO3DLUT.h>
+#include <IPCore/DisplayHDRMode.h>
 #include <IPCore/SessionIPNode.h>
 #include <IPCore/NodeDefinition.h>
 #include <IPCore/DispTransform2DIPNode.h>
@@ -589,25 +590,18 @@ namespace IPCore
             return range;
         }
 
-        // The encoding the present path decodes. Keep in sync with
-        // VulkanPresentWindow::presentModeFromEnv().
-        string aces2EncodingFromEnv()
+        // The encoding the present path decodes.
+        string aces2DisplayEncoding()
         {
-            const char* hdr = getenv("RV_HDR");
-            if (!hdr || !*hdr || !strcmp(hdr, "0") || !strcasecmp(hdr, "false") || !strcasecmp(hdr, "off") || !strcasecmp(hdr, "no"))
-                return "sRGB";
-
-            const char* present = getenv("RV_HDR_PRESENT");
-            const string mode = present ? present : "";
-
-            for (const char* p3 : {"p3extended", "p3-extended", "p3_extended", "displayp3-extended", "display-p3-extended", "edr-p3",
-                                   "edrp3", "p3-srgb", "p3srgb"})
+            switch (displayHDRMode())
             {
-                if (!strcasecmp(mode.c_str(), p3))
-                    return "DisplayP3-HDR";
+            case DisplayHDRMode::P3Extended:
+                return "DisplayP3-HDR";
+            case DisplayHDRMode::PQ:
+                return "Rec.2100-PQ";
+            default:
+                return "sRGB";
             }
-
-            return "Rec.2100-PQ";
         }
 
         const char* aces2EncodingStyle(const string& encoding)
@@ -766,7 +760,7 @@ namespace IPCore
             {
                 string encoding = stringProp("ocio_aces2.encoding", "auto");
                 if (encoding == "auto")
-                    encoding = aces2EncodingFromEnv();
+                    encoding = aces2DisplayEncoding();
 
                 // An SDR buffer has no room above diffuse white.
                 const float maxPeak = encoding == "sRGB" ? 100.0f : 10000.0f;

@@ -3,6 +3,7 @@
 //******************************************************************************
 
 #include <RvCommon/VulkanPresentWidget.h>
+#include <IPCore/DisplayHDRMode.h>
 #include <RvCommon/GlVkSharedImage.h>
 
 // Vulkan headers must be visible before qrhi_platform.h enables QRhiVulkanInitParams.
@@ -65,13 +66,14 @@ namespace Rv
             return true;
         }
 
-        // White-match for linear present (p3extended). Default ON; set
-        // RV_HDR_LINEAR_SDR_MATCH=0 to disable.
+        // White-match for linear present (p3extended). Off by default, like
+        // macOS: 1.0 is the compositor's white. RV_HDR_LINEAR_SDR_MATCH=1 boosts
+        // it for compositors that put it lower.
         bool wantLinearSdrWhiteMatch()
         {
             const char* e = getenv("RV_HDR_LINEAR_SDR_MATCH");
             if (!e || !*e)
-                return true; // default on — same class of Wayland 203-nit issue
+                return false;
             if (!strcmp(e, "0") || !strcmp(e, "false") || !strcmp(e, "off") || !strcmp(e, "no"))
                 return false;
             return true;
@@ -137,34 +139,32 @@ namespace Rv
 
     VulkanPresentWindow::~VulkanPresentWindow() { releaseRhi(); }
 
-    VulkanPresentWindow::PresentMode VulkanPresentWindow::presentModeFromEnv()
+    VulkanPresentWindow::PresentMode VulkanPresentWindow::requestedPresentMode()
     {
+        // The buffer's encoding decides; the linear surfaces are alternative
+        // ways to present PQ codes.
+        if (IPCore::displayHDRMode() == IPCore::DisplayHDRMode::P3Extended)
+            return PresentMode::P3Extended;
+
         const char* e = getenv("RV_HDR_PRESENT");
         if (!e || !*e)
             return PresentMode::Pq;
         // Accept a few aliases for A/B testing.
-        if (!strcasecmp(e, "p3extended") || !strcasecmp(e, "p3-extended") || !strcasecmp(e, "p3_extended")
-            || !strcasecmp(e, "displayp3-extended") || !strcasecmp(e, "display-p3-extended")
-            || !strcasecmp(e, "edr-p3") || !strcasecmp(e, "edrp3") || !strcasecmp(e, "p3-srgb")
-            || !strcasecmp(e, "p3srgb"))
-            return PresentMode::P3Extended;
-        if (!strcasecmp(e, "p3") || !strcasecmp(e, "p3linear") || !strcasecmp(e, "linear-p3")
-            || !strcasecmp(e, "linear_p3") || !strcasecmp(e, "p3-linear"))
+        if (!strcasecmp(e, "p3") || !strcasecmp(e, "p3linear") || !strcasecmp(e, "linear-p3") || !strcasecmp(e, "linear_p3")
+            || !strcasecmp(e, "p3-linear"))
             return PresentMode::P3Linear;
-        if (!strcasecmp(e, "scrgb") || !strcasecmp(e, "srgb") || !strcasecmp(e, "srgblinear")
-            || !strcasecmp(e, "linear-srgb") || !strcasecmp(e, "srgb-linear"))
+        if (!strcasecmp(e, "scrgb") || !strcasecmp(e, "srgb") || !strcasecmp(e, "srgblinear") || !strcasecmp(e, "linear-srgb")
+            || !strcasecmp(e, "srgb-linear"))
             return PresentMode::SrgbLinear;
-        if (!strcasecmp(e, "pq") || !strcasecmp(e, "hdr10") || !strcasecmp(e, "st2084"))
-            return PresentMode::Pq;
-        cerr << "WARNING: unknown RV_HDR_PRESENT=" << e
-             << " (use pq|p3linear|srgblinear|p3extended); defaulting to pq" << endl;
+        if (IPCore::displayHDREnabled() && strcasecmp(e, "pq") && strcasecmp(e, "hdr10") && strcasecmp(e, "st2084"))
+            cerr << "WARNING: unknown RV_HDR_PRESENT=" << e << " (use pq|p3linear|srgblinear|p3extended); defaulting to pq" << endl;
         return PresentMode::Pq;
     }
 
     void VulkanPresentWindow::setHdrPresent(bool enabled)
     {
         m_hdr = enabled;
-        m_presentMode = presentModeFromEnv();
+        m_presentMode = requestedPresentMode();
         QSurfaceFormat fmt = format();
         if (!m_hdr)
         {
@@ -205,10 +205,7 @@ namespace Rv
         m_pipelineBuilt = false;
     }
 
-    bool VulkanPresentWindow::presentModeNeedsFloatTransfer()
-    {
-        return presentModeFromEnv() == PresentMode::P3Extended;
-    }
+    bool VulkanPresentWindow::presentModeNeedsFloatTransfer() { return requestedPresentMode() == PresentMode::P3Extended; }
 
     void VulkanPresentWindow::setFrame(QImage img)
     {
@@ -350,7 +347,7 @@ namespace Rv
         // Re-read env each recreate so A/B doesn't require full restart of RHI
         // object graph (still needs window recreate for surface colorspace).
         if (m_hdr)
-            m_presentMode = presentModeFromEnv();
+            m_presentMode = requestedPresentMode();
 
         QRhiSwapChain::Format fmt = QRhiSwapChain::SDR;
         const char* name = "SDR";
@@ -1074,7 +1071,7 @@ namespace Rv
                 cout << "INFO: present shader mode=DisplayP3 Extended "
                         "(sRGB EOTF → linear P3, float transfer). "
                         "Expect OCIO Display P3 (sRGB TF), not PQ. "
-                        "Linear SDR white-match default ON (RV_HDR_LINEAR_SDR_MATCH=0 to disable)."
+                        "RV_HDR_LINEAR_SDR_MATCH=1 boosts SDR white."
                      << endl;
             }
             return 3;
@@ -1130,7 +1127,7 @@ namespace Rv
         // After EOTF, content paper white is linear 1.0. On this Wayland stack
         // linear-1.0 often sits below pure SDR UI white — same root cause as the
         // PQ 203-nit issue. Boost by sdrWhite/refWhite (defaults 203/100 ≈ 2.03).
-        // Override: RV_HDR_SDR_WHITE, RV_HDR_PQ_REF_WHITE (or set MATCH=0).
+        // Override: RV_HDR_SDR_WHITE, RV_HDR_PQ_REF_WHITE.
         const float sdrWhite = resolveSdrWhiteNits();
         const float refWhite = envFloat("RV_HDR_PQ_REF_WHITE", 100.f);
         if (refWhite <= 0.f)
@@ -1141,9 +1138,8 @@ namespace Rv
         if (!logged)
         {
             logged = true;
-            cout << "INFO: linear present SDR-white match ×" << scale
-                 << " (sdrWhite=" << sdrWhite << " nits, refWhite=" << refWhite
-                 << "; RV_HDR_LINEAR_SDR_MATCH=0 to disable)" << endl;
+            cout << "INFO: linear present SDR-white match ×" << scale << " (sdrWhite=" << sdrWhite << " nits, refWhite=" << refWhite
+                 << "; RV_HDR_LINEAR_SDR_MATCH=1)" << endl;
         }
         return scale;
     }
@@ -1157,6 +1153,10 @@ namespace Rv
         // is the headroom above it.
         if (m_presentMode == PresentMode::P3Extended)
             return 100.f * displayPeak / displayWhite / linearSdrWhiteMatchScale();
+
+        // Linear surface fed PQ codes: sdrWhite nits land on the display's white.
+        if (m_presentMode == PresentMode::P3Linear || m_presentMode == PresentMode::SrgbLinear)
+            return resolveSdrWhiteNits() * displayPeak / displayWhite;
 
         // PQ is absolute.
         return wantPqSdrWhiteScale() ? displayPeak / pqSdrWhiteScale() : displayPeak;

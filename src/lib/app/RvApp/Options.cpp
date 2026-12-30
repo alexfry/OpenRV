@@ -303,6 +303,7 @@ namespace Rv
         dispGreenBits = 8;
         dispBlueBits = 8;
         dispAlphaBits = 8;
+        dispPresentSurface16F = 0;
         networkPort = 0;
         networkHost = NULL;
         networkTag = NULL;

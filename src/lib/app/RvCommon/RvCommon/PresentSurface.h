@@ -54,6 +54,11 @@ namespace Rv
         // rather than an 8-bit grab. Drives GLView's float FBO allocation.
         virtual bool needsFloatTransfer() const = 0;
 
+        // Brightest value the image can use on a display with this white and
+        // peak (nits), in the units it is rendered in (1.0 = 100 nits). 0 when
+        // unknown or not HDR.
+        virtual float contentPeakNits(float displayWhite, float displayPeak) const = 0;
+
         // GPU interop (no readback): share an image with the present device,
         // blit into it from a GL FBO, then present. Backends without interop
         // return false from ensureGpuInterop and GLView falls back to CPU
