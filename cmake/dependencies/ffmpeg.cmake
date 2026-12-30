@@ -284,7 +284,10 @@ IF(NOT RV_FFMPEG_CONFIG_OPTIONS)
     ENDIF()
   ENDFOREACH()
 
-  LIST(APPEND _disabled_parsers "--disable-parser=vp9")
+  # The vp9 decoder selects the vp9 parser: with the parser disabled, FFmpeg's configure silently drops the decoder too.
+  IF(NOT "vp9" IN_LIST RV_FFMPEG_NON_FREE_DECODERS_TO_ENABLE)
+    LIST(APPEND _disabled_parsers "--disable-parser=vp9")
+  ENDIF()
 
   LIST(APPEND _disabled_filters "--disable-filter=geq")
 
