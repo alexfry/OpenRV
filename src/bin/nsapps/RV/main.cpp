@@ -298,6 +298,9 @@ int main(int argc, char* argv[])
     // Device.
     QApplication::setAttribute(Qt::AA_DontCheckOpenGLContextThreadAffinity);
 
+    // Windows share compiled shaders, so their GL contexts have to share too.
+    QApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
+
     // On macOS, ensure that the widget-based implementation is used instead of the native dialog.
     // Rationale:
     // - This prevents this Tahoe specific Qt bug (dialog buttons not clickable on macOS 26 Tahoe) :

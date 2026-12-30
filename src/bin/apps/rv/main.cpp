@@ -411,6 +411,16 @@ int utf8Main(int argc, char* argv[])
     // Share GL contexts between the main RHI compositor and QOpenGLWidget.
     QApplication::setAttribute(Qt::AA_ShareOpenGLContexts);
 
+    // The shared context uses the default format. On Wayland that is OpenGL ES
+    // unless asked otherwise, and it can't share with GLView's desktop OpenGL:
+    // Qt then goes on without sharing, and a second window picks up the first
+    // one's shaders by ids that mean something else in its own context.
+    {
+        QSurfaceFormat fmt = QSurfaceFormat::defaultFormat();
+        fmt.setRenderableType(QSurfaceFormat::OpenGL);
+        QSurfaceFormat::setDefaultFormat(fmt);
+    }
+
     // Goal 2 HDR: do *not* setDefaultFormat(Bt2100Pq) here. That tags the
     // entire Qt window (menus, toolbars, docks) as PQ and wrecks the UI.
     // Image-plane colorspace is set only on GLView's format; display encode is
