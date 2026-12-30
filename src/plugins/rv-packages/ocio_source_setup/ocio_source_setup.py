@@ -149,7 +149,8 @@ def ocioDisplayMenuCheck(group, display, view):
             dOCIO = groupMemberOfType(dpipeline, "OCIODisplay")
             d = commands.getStringProperty(dOCIO + ".ocio_display.display")[0]
             v = commands.getStringProperty(dOCIO + ".ocio_display.view")[0]
-            if d == display and v == view:
+            aces2 = commands.getIntProperty(dOCIO + ".ocio_aces2.active")[0] != 0
+            if d == display and v == view and not aces2:
                 return commands.CheckedMenuState
             return commands.UncheckedMenuState
         except Exception:
@@ -188,12 +189,89 @@ def ocioDisplayEvent(group, display, view):
         # Disable the OCIONode during display/view propety changes.
         # Prevents node from rebuilding shaders while it may be in an invalid state.
         commands.setIntProperty(dOCIO + ".ocio.active", [0], True)
+        commands.setIntProperty(dOCIO + ".ocio_aces2.active", [0], True)
         commands.setStringProperty(dOCIO + ".ocio_display.display", [display], True)
         commands.setStringProperty(dOCIO + ".ocio_display.view", [view], True)
         commands.setIntProperty(dOCIO + ".ocio.active", [1], True)
         commands.redraw()
 
     return F
+
+
+#
+#   Dynamic ACES 2.0: the ACES 2.0 output transform at any peak luminance,
+#   instead of the fixed peaks offered by the config's views. The peak is
+#   relative to a 100 nit diffuse white.
+#
+
+ACES2_PEAKS = [100, 200, 300, 400, 500, 600, 800, 1000, 1600, 2000, 4000]
+ACES2_GAMUTS = ["P3-D65", "Rec.709", "Rec.2020"]
+
+
+def aces2DisplayNode(group):
+    return groupMemberOfType(groupMemberOfType(group, "RVDisplayPipelineGroup"), "OCIODisplay")
+
+
+def setACES2(group, peak=None, gamut=None):
+    node = aces2DisplayNode(group)
+    # As in ocioDisplayEvent: build the shader once, after everything is set.
+    commands.setIntProperty(node + ".ocio.active", [0], True)
+    if peak is not None:
+        commands.setFloatProperty(node + ".ocio_aces2.peakNits", [float(peak)], True)
+    if gamut is not None:
+        commands.setStringProperty(node + ".ocio_aces2.gamut", [gamut], True)
+    commands.setIntProperty(node + ".ocio_aces2.active", [1], True)
+    commands.setIntProperty(node + ".ocio.active", [1], True)
+    commands.redraw()
+
+
+def aces2Event(group, peak=None, gamut=None):
+    def F(event):
+        setACES2(group, peak, gamut)
+
+    return F
+
+
+def aces2CustomPeakEvent(group):
+    def F(event):
+        try:
+            from PySide6.QtWidgets import QInputDialog
+        except ImportError:
+            from PySide2.QtWidgets import QInputDialog
+
+        current = commands.getFloatProperty(aces2DisplayNode(group) + ".ocio_aces2.peakNits")[0]
+        peak, ok = QInputDialog.getDouble(None, "Dynamic ACES 2.0", "Peak luminance (nits)", current, 100.0, 10000.0, 0)
+        if ok:
+            setACES2(group, peak)
+
+    return F
+
+
+def aces2MenuCheck(group, peak=None, gamut=None, custom=False):
+    def F():
+        try:
+            node = aces2DisplayNode(group)
+            if commands.getIntProperty(node + ".ocio.active")[0] == 0 or commands.getIntProperty(node + ".ocio_aces2.active")[0] == 0:
+                return commands.UncheckedMenuState
+            currentPeak = commands.getFloatProperty(node + ".ocio_aces2.peakNits")[0]
+            if custom:
+                checked = currentPeak not in ACES2_PEAKS
+            elif peak is not None:
+                checked = currentPeak == peak
+            else:
+                checked = commands.getStringProperty(node + ".ocio_aces2.gamut")[0] == gamut
+            return commands.CheckedMenuState if checked else commands.UncheckedMenuState
+        except Exception:
+            return commands.DisabledMenuState
+
+    return F
+
+
+def aces2Menu(group):
+    menu = [("%d nits" % p, aces2Event(group, peak=p), None, aces2MenuCheck(group, peak=p)) for p in ACES2_PEAKS]
+    menu += [("Custom Peak...", aces2CustomPeakEvent(group), None, aces2MenuCheck(group, custom=True)), ("_", None)]
+    menu += [(g, aces2Event(group, gamut=g), None, aces2MenuCheck(group, gamut=g)) for g in ACES2_GAMUTS]
+    return menu
 
 
 def groupMemberOfType(node, memberType):
@@ -584,6 +662,7 @@ class OCIOSourceSetupMode(rvtypes.MinorMode):
                         )
                     )
                 dList.append((d, vList))
+            dList += [("_", None), ("ACES 2.0 - Dynamic", aces2Menu(display))]
             device = "  " + commands.getStringProperty(display + ".device.name")[0]
             daList.append((device, dList))
 

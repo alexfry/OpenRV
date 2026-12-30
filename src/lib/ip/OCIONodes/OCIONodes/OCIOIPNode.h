@@ -48,6 +48,7 @@ namespace IPCore
         virtual IPImage* evaluate(const Context& context);
         std::string stringProp(const std::string&, const std::string&) const;
         int intProp(const std::string&, int) const;
+        float floatProp(const std::string&, float) const;
 
         virtual void readCompleted(const std::string&, unsigned int);
         virtual void propertyChanged(const Property*);

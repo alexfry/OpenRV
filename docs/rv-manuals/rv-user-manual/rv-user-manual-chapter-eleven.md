@@ -83,6 +83,10 @@ Table 1. OCIO Node Properties
 | int ocio_look.direction | 0=forward, 1=inverse |
 | string ocio_display.display | OCIO display name when ocio.function == "display" |
 | string ocio_display.view | OCIO view name when ocio.function == "display" |
+| int ocio_aces2.active | If non-0 and ocio.function == "display", render with the ACES 2.0 output transform at ocio_aces2.peakNits instead of using ocio_display.display and ocio_display.view |
+| float ocio_aces2.peakNits | Peak luminance in nits, relative to a 100 nit diffuse white (100 to 10000; limited to 100 for sRGB encoding) |
+| string ocio_aces2.gamut | Limiting gamut: P3-D65, Rec.709 or Rec.2020 |
+| string ocio_aces2.encoding | Output encoding: auto (follows RV_HDR and RV_HDR_PRESENT), sRGB, DisplayP3-HDR or Rec.2100-PQ |
 | component ocio_context | String properties in this component become OCIO config name/value pairs |
 
 ### 11.4 The ocio_context Component

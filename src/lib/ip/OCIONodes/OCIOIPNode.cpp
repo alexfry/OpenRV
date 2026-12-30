@@ -22,7 +22,10 @@
 #include <boost/functional/hash.hpp>
 
 #include <algorithm>
+#include <cmath>
 #include <cstdlib>
+#include <cstring>
+#include <iterator>
 #include <sstream>
 #include <regex>
 #include <string_view>
@@ -93,6 +96,19 @@ namespace IPCore
         return defaultValue;
     }
 
+    float OCIOIPNode::floatProp(const string& name, float defaultValue) const
+    {
+        if (const FloatProperty* p = property<FloatProperty>(name))
+        {
+            if (!p->empty())
+            {
+                return p->front();
+            }
+        }
+
+        return defaultValue;
+    }
+
     OCIOIPNode::OCIOIPNode(const string& name, const NodeDefinition* def, IPGraph* graph, GroupIPNode* group)
         : IPNode(name, def, graph, group)
         , m_useRawConfig(false)
@@ -117,6 +133,14 @@ namespace IPCore
 
         declareProperty<StringProperty>("ocio_display.display", "");
         declareProperty<StringProperty>("ocio_display.view", "");
+
+        // Dynamic ACES 2.0 output transform. When active, the "display"
+        // function ignores ocio_display.display/view and builds the ACES 2.0
+        // rendering for an arbitrary peak luminance instead.
+        declareProperty<IntProperty>("ocio_aces2.active", 0);
+        declareProperty<FloatProperty>("ocio_aces2.peakNits", 1000.0f);
+        declareProperty<StringProperty>("ocio_aces2.gamut", "P3-D65");
+        declareProperty<StringProperty>("ocio_aces2.encoding", "auto");
 
         m_dither = declareProperty<IntProperty>("color.dither", 0);
         m_channelOrder = declareProperty<StringProperty>("color.channelOrder", "RGBA");
@@ -493,6 +517,154 @@ namespace IPCore
         return matrix_xyz_to_rec709;
     }
 
+    namespace
+    {
+        struct ACES2Gamut
+        {
+            const char* name;
+            // Rx, Ry, Gx, Gy, Bx, By, Wx, Wy
+            double xy[8];
+        };
+
+        const ACES2Gamut aces2Gamuts[] = {
+            {"P3-D65", {0.680, 0.320, 0.265, 0.690, 0.150, 0.060, 0.3127, 0.3290}},
+            {"Rec.709", {0.640, 0.330, 0.300, 0.600, 0.150, 0.060, 0.3127, 0.3290}},
+            {"Rec.2020", {0.708, 0.292, 0.170, 0.797, 0.131, 0.046, 0.3127, 0.3290}},
+        };
+
+        const ACES2Gamut& findACES2Gamut(const string& name)
+        {
+            for (const ACES2Gamut& gamut : aces2Gamuts)
+            {
+                if (name == gamut.name)
+                    return gamut;
+            }
+
+            TWK_THROW_EXC_STREAM("Unknown ocio_aces2.gamut '" << name << "' (use P3-D65, Rec.709 or Rec.2020)");
+        }
+
+        // Linear RGB (given primaries and white) to CIE XYZ, white at Y = 1.
+        Mat33d rgbToXYZ(const double (&xy)[8])
+        {
+            Mat33d primaries;
+            for (int c = 0; c < 3; c++)
+            {
+                const double x = xy[c * 2];
+                const double y = xy[c * 2 + 1];
+                primaries(0, c) = x / y;
+                primaries(1, c) = 1.0;
+                primaries(2, c) = (1.0 - x - y) / y;
+            }
+
+            const Vec3d white(xy[6] / xy[7], 1.0, (1.0 - xy[6] - xy[7]) / xy[7]);
+            const Vec3d scale = primaries.inverted() * white;
+
+            for (int c = 0; c < 3; c++)
+            {
+                for (int r = 0; r < 3; r++)
+                    primaries(r, c) *= scale[c];
+            }
+
+            return primaries;
+        }
+
+        OCIO::BuiltinTransformRcPtr builtinTransform(const char* style, OCIO::TransformDirection direction = OCIO::TRANSFORM_DIR_FORWARD)
+        {
+            OCIO::BuiltinTransformRcPtr transform = OCIO::BuiltinTransform::Create();
+            transform->setStyle(style);
+            transform->setDirection(direction);
+            return transform;
+        }
+
+        OCIO::RangeTransformRcPtr clampTransform(double maxValue)
+        {
+            OCIO::RangeTransformRcPtr range = OCIO::RangeTransform::Create();
+            range->setMinInValue(0.0);
+            range->setMinOutValue(0.0);
+            range->setMaxInValue(maxValue);
+            range->setMaxOutValue(maxValue);
+            return range;
+        }
+
+        // The encoding the present path decodes. Keep in sync with
+        // VulkanPresentWindow::presentModeFromEnv().
+        string aces2EncodingFromEnv()
+        {
+            const char* hdr = getenv("RV_HDR");
+            if (!hdr || !*hdr || !strcmp(hdr, "0") || !strcasecmp(hdr, "false") || !strcasecmp(hdr, "off") || !strcasecmp(hdr, "no"))
+                return "sRGB";
+
+            const char* present = getenv("RV_HDR_PRESENT");
+            const string mode = present ? present : "";
+
+            for (const char* p3 : {"p3extended", "p3-extended", "p3_extended", "displayp3-extended", "display-p3-extended", "edr-p3",
+                                   "edrp3", "p3-srgb", "p3srgb"})
+            {
+                if (!strcasecmp(mode.c_str(), p3))
+                    return "DisplayP3-HDR";
+            }
+
+            return "Rec.2100-PQ";
+        }
+
+        const char* aces2EncodingStyle(const string& encoding)
+        {
+            if (encoding == "sRGB")
+                return "DISPLAY - CIE-XYZ-D65_to_sRGB";
+            if (encoding == "DisplayP3-HDR")
+                return "DISPLAY - CIE-XYZ-D65_to_DisplayP3-HDR";
+            if (encoding == "Rec.2100-PQ")
+                return "DISPLAY - CIE-XYZ-D65_to_REC.2100-PQ";
+
+            TWK_THROW_EXC_STREAM("Unknown ocio_aces2.encoding '" << encoding << "' (use auto, sRGB, DisplayP3-HDR or Rec.2100-PQ)");
+        }
+
+        //
+        //  ACES 2.0 output transform for an arbitrary peak luminance. OCIO's
+        //  builtin views only cover fixed peaks (100, 500, 1000...); this is
+        //  the same chain of operators with the peak left open.
+        //
+        //  Peak is relative to a 100 nit diffuse white, so on a display with
+        //  headroom H the matching peak is H * 100.
+        //
+        OCIO::GroupTransformRcPtr createACES2Transform(const string& src, double peakNits, const ACES2Gamut& gamut, const string& encoding)
+        {
+            OCIO::GroupTransformRcPtr group = OCIO::GroupTransform::Create();
+
+            OCIO::ColorSpaceTransformRcPtr toAP0 = OCIO::ColorSpaceTransform::Create();
+            toAP0->setSrc(src.c_str());
+            toAP0->setDst(OCIO::ROLE_INTERCHANGE_SCENE);
+            group->appendTransform(toAP0);
+
+            // Clamp to AP1, with the same upper bound as OCIO's builtins.
+            const double upperBound = 8.0 * (128.0 + 768.0 * log(peakNits / 100.0) / log(100.0));
+            group->appendTransform(builtinTransform("ACEScg_to_ACES2065-1", OCIO::TRANSFORM_DIR_INVERSE));
+            group->appendTransform(clampTransform(upperBound));
+            group->appendTransform(builtinTransform("ACEScg_to_ACES2065-1"));
+
+            double params[9] = {peakNits};
+            copy(begin(gamut.xy), end(gamut.xy), params + 1);
+            group->appendTransform(OCIO::FixedFunctionTransform::Create(OCIO::FIXED_FUNCTION_ACES_OUTPUT_TRANSFORM_20, params, 9));
+            group->appendTransform(clampTransform(peakNits / 100.0));
+
+            const Mat33d M = rgbToXYZ(gamut.xy);
+            double m44[16] = {0.0};
+            for (int r = 0; r < 3; r++)
+            {
+                for (int c = 0; c < 3; c++)
+                    m44[r * 4 + c] = M(r, c);
+            }
+            m44[15] = 1.0;
+            OCIO::MatrixTransformRcPtr toXYZ = OCIO::MatrixTransform::Create();
+            toXYZ->setMatrix(m44);
+            group->appendTransform(toXYZ);
+
+            group->appendTransform(builtinTransform(aces2EncodingStyle(encoding)));
+
+            return group;
+        }
+    } // namespace
+
     // Note: Ensure that the m_lock mutex is locked prior to calling this
     // function
     OCIO::MatrixTransformRcPtr OCIOIPNode::getMatrixTransformXYZToRec709()
@@ -586,6 +758,24 @@ namespace IPCore
 
                 size_t hashValue = string_hash(inName + outName);
                 shaderName << "OCIO_l_" << shaderLegal(looksName) << "_" << name() << "_" << hex << hashValue << "_" << direction;
+            }
+            else if (ociofunction == "display" && intProp("ocio_aces2.active", 0) != 0)
+            {
+                string encoding = stringProp("ocio_aces2.encoding", "auto");
+                if (encoding == "auto")
+                    encoding = aces2EncodingFromEnv();
+
+                // An SDR buffer has no room above diffuse white.
+                const float maxPeak = encoding == "sRGB" ? 100.0f : 10000.0f;
+                const float peakNits = std::clamp(floatProp("ocio_aces2.peakNits", 1000.0f), 100.0f, maxPeak);
+                const ACES2Gamut& gamut = findACES2Gamut(stringProp("ocio_aces2.gamut", "P3-D65"));
+
+                processor = m_state->config->getProcessor(m_state->context, createACES2Transform(inName, peakNits, gamut, encoding),
+                                                          OCIO::TRANSFORM_DIR_FORWARD);
+
+                ostringstream id;
+                id << inName << '|' << peakNits << '|' << gamut.name << '|' << encoding;
+                shaderName << "OCIO_aces2_" << name() << "_" << hex << string_hash(id.str());
             }
             else if (ociofunction == "display")
             {
