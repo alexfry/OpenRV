@@ -39,6 +39,22 @@ IF(APPLE)
     SET(_flex_apple
         0
     )
+    # The flex in Xcode 27 no longer says "Apple" in its version, and its C++ scanners use different signatures (ssize_t LexerInput, size_t buffer sizes). Look
+    # at what it generates to tell it apart from a stock flex.
+    SET(_flex_probe_input
+        "${CMAKE_BINARY_DIR}/CMakeFiles/rv_flex_probe.l"
+    )
+    FILE(WRITE "${_flex_probe_input}" "%%\n%%\n")
+    EXECUTE_PROCESS(
+      COMMAND ${_lex} -+ -t "${_flex_probe_input}"
+      OUTPUT_VARIABLE _flex_probe_output
+      ERROR_QUIET
+    )
+    IF(_flex_probe_output MATCHES "ssize_t yyFlexLexer::LexerInput")
+      SET(_flex_apple
+          2
+      )
+    ENDIF()
   ENDIF()
 ELSE()
   SET(_flex_apple
@@ -52,7 +68,7 @@ SET(RV_FLEX_MINOR_VERSION
 )
 SET(RV_FLEX_APPLE
     ${_flex_apple}
-    CACHE BOOL "Wether or not we're building with an Apple-compiled version of Flex/Lex tool."
+    CACHE STRING "Apple-compiled version of Flex/Lex tool: 0 no, 1 Xcode 26 and earlier, 2 Xcode 27 and later." FORCE
 )
 
 #
