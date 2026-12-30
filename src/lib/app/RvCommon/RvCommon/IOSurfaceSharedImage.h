@@ -57,6 +57,13 @@ namespace Rv
 
         void destroy();
 
+        // True if create() with these arguments would keep what is there.
+        bool matches(const QSize& pixelSize, bool float16) const;
+
+        // Drops what belongs to the QRhi, before it is deleted. Needs no GL
+        // context; the image is invalid until the next create().
+        void releaseMetal();
+
         bool valid() const;
         QSize size() const { return m_size; }
         bool isFloat16() const { return m_float16; }

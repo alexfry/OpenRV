@@ -31,9 +31,18 @@ struct IOSurfaceSharedImageNative
     IOSurfaceRef surface = nullptr;
     id<MTLTexture> mtlTex = nil;
 
+    // newTextureWithDescriptor: returns an owned object.
+    void releaseTexture()
+    {
+#if !__has_feature(objc_arc)
+        [mtlTex release];
+#endif
+        mtlTex = nil;
+    }
+
     ~IOSurfaceSharedImageNative()
     {
-        mtlTex = nil; // ARC or manual: released with the owning autorelease pool
+        releaseTexture();
         if (surface)
         {
             CFRelease(surface);
@@ -93,7 +102,7 @@ namespace Rv
     {
         if (!pixelSize.isValid() || pixelSize.width() <= 0 || pixelSize.height() <= 0)
             return false;
-        if (valid() && m_size == pixelSize && m_float16 == float16)
+        if (matches(pixelSize, float16))
             return true;
 
         destroy();
@@ -266,13 +275,24 @@ namespace Rv
         m_glTex = 0;
     }
 
-    void IOSurfaceSharedImage::destroy()
+    bool IOSurfaceSharedImage::matches(const QSize& pixelSize, bool float16) const
+    {
+        return valid() && m_size == pixelSize && m_float16 == float16;
+    }
+
+    void IOSurfaceSharedImage::releaseMetal()
     {
         m_sampleTex.reset();
+        if (m_native)
+            m_native->releaseTexture();
+    }
+
+    void IOSurfaceSharedImage::destroy()
+    {
+        releaseMetal();
         destroyGL();
         if (m_native)
         {
-            m_native->mtlTex = nil;
             if (m_native->surface)
             {
                 CFRelease(m_native->surface);

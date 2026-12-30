@@ -142,6 +142,12 @@ namespace Rv
         if (!m_shared)
             m_shared.reset(new IOSurfaceSharedImage);
 
+        // The pipeline's resource bindings point at the shared texture, so they
+        // must be rebuilt when create() replaces it (resize, fullscreen), and
+        // when it takes over from the uploaded texture.
+        if (!m_gpuInterop || !m_shared->matches(pixelSize, float16))
+            m_pipelineBuilt = false;
+
         if (!m_shared->create(m_rhi, glctx, pixelSize, float16))
         {
             cout << "INFO: IOSurface share create failed; CPU readback present" << endl;
@@ -151,10 +157,6 @@ namespace Rv
             return false;
         }
 
-        // The shared surface replaces the uploaded texture as the sample source,
-        // so the pipeline's resource bindings must be rebuilt.
-        if (!m_gpuInterop)
-            m_pipelineBuilt = false;
         m_gpuInterop = true;
         return true;
     }
@@ -570,8 +572,14 @@ namespace Rv
         m_vbuf.reset();
         m_sampler.reset();
         m_tex.reset();
+        // Its texture belongs to this QRhi. The GL side needs the GL context,
+        // so it is left for the next create().
+        if (m_shared)
+            m_shared->releaseMetal();
+        m_gpuInterop = false;
         m_rp.reset();
         m_sc.reset();
+        m_edrSurface = false;
         delete m_rhi;
         m_rhi = nullptr;
         m_pipelineBuilt = false;
