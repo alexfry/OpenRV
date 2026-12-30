@@ -10,6 +10,7 @@
 #include <RvCommon/RvConsoleApplication.h>
 #include <TwkMediaLibrary/Library.h>
 #include <PyMediaLibrary/PyMediaLibrary.h>
+#include <QtCore/QPointer>
 #include <QtCore/QTimer>
 #include <IPCore/Application.h>
 #include <QtNetwork/QTcpServer>
@@ -97,6 +98,10 @@ namespace Rv
         RvNetworkDialog* networkWindow();
         RvWebManager* webManager();
         RvPreferences* prefDialog();
+
+        // The dialog is a child of the window it was first opened from. Hand it
+        // to another window when that one closes, as it goes on being used.
+        void keepPrefDialog(const RvDocument* closing);
         RvProfileManager* profileManager();
 
         bool networkDialogRunning() const { return m_networkDialog ? true : false; }
@@ -148,7 +153,7 @@ namespace Rv
         QTimer* m_newTimer;
         QTimer* m_lazyBuildTimer;
         Timer m_fireTimer;
-        RvPreferences* m_prefDialog;
+        QPointer<RvPreferences> m_prefDialog;
         RvProfileManager* m_profileDialog;
         QMenuBar* m_macMenuBar;
         QMenu* m_macRVMenu;

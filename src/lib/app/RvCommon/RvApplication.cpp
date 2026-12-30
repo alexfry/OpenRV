@@ -367,7 +367,6 @@ namespace Rv
         , m_newTimer(0)
         , m_lazyBuildTimer(0)
         , m_console(0)
-        , m_prefDialog(0)
         , m_profileDialog(0)
         , m_aboutAct(0)
         , m_prefAct(0)
@@ -1102,6 +1101,26 @@ namespace Rv
         }
 
         return m_prefDialog;
+    }
+
+    void RvApplication::keepPrefDialog(const RvDocument* closing)
+    {
+        if (!m_prefDialog || m_prefDialog->parentWidget() != closing)
+            return;
+
+        for (TwkApp::Document* d : documents())
+        {
+            RvDocument* rvDoc = reinterpret_cast<RvDocument*>(d->opaquePointer());
+            if (!rvDoc || rvDoc == closing)
+                continue;
+
+            // setParent() hides it.
+            const bool visible = m_prefDialog->isVisible();
+            m_prefDialog->setParent(rvDoc, m_prefDialog->windowFlags());
+            if (visible)
+                m_prefDialog->show();
+            return;
+        }
     }
 
     void RvApplication::prefs()

@@ -460,6 +460,8 @@ namespace Rv
 
         lazyDeleteGLView();
 
+        RvApp()->keepPrefDialog(this);
+
         purgeMenus();
         m_session->setOutputVideoDevice(0);
         m_session->setControlVideoDevice(0);
